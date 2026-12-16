@@ -4,7 +4,7 @@
 # https://github.com/JohnHolz/cursor-startup-sound
 set -e
 
-VERSION="2.2.0"
+VERSION="2.3.0"
 EXT_VERSION="2.0.0"   # VS Code extension (.vsix) version; bumped separately when extension/ changes
 REPO_URL="${WC3_REPO_URL:-https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main}"
 GNOME_CLIPS=8         # sounds/gnome/gnome1..N.wav (Barony idle + spot voices; death screams left out)
@@ -90,12 +90,21 @@ if not isinstance(data, dict):
 
 hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
 
-def is_ours(entry, cmd):
-    return any(h.get("command") == cmd for h in entry.get("hooks", []) if isinstance(h, dict))
+def without_ours(entries, cmd):
+    """Drop our command only: an entry may also hold the user's own hooks; it goes away once empty."""
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        old = e.get("hooks", [])
+        new = [h for h in old if not (isinstance(h, dict) and h.get("command") == cmd)]
+        if len(new) == len(old):
+            yield e
+        elif new:
+            yield {**e, "hooks": new}
 
 for event, spec in mapping.items():
     cmd = spec["cmd"]
-    arr = [e for e in hooks.get(event, []) if isinstance(e, dict) and not is_ours(e, cmd)]
+    arr = list(without_ours(hooks.get(event, []), cmd))
     if mode == "add":
         entry = {"hooks": [{"type": "command", "command": cmd}]}
         if spec.get("matcher"):
@@ -123,7 +132,10 @@ PYEOF
           .hooks //= {} |
           reduce ($map | to_entries[]) as $e (.;
             .hooks[$e.key] = (
-              ((.hooks[$e.key] // []) | map(select(any(.hooks[]?; .command == $e.value.cmd) | not)))
+              ((.hooks[$e.key] // []) | map(
+                 if any(.hooks[]?; .command == $e.value.cmd)   # drop our command only, keep hooks the user put beside it
+                 then .hooks |= map(select(.command != $e.value.cmd)) | select(.hooks | length > 0)
+                 else . end))
               + (if $mode == "add"
                  then [ (if $e.value.matcher then {matcher: $e.value.matcher} else {} end)
                         + {hooks: [{type: "command", command: $e.value.cmd}]} ]
@@ -214,10 +226,14 @@ PYEOF
 }
 
 # Hook maps — Claude Code (settings.json): WC3 voices (theme) + Barony gnome (one script for 3 events).
-BASE_MAP="{\"SessionStart\":{\"cmd\":\"$CLAUDE_HOOK_DIR/startup.sh\"},\"UserPromptSubmit\":{\"cmd\":\"$CLAUDE_HOOK_DIR/send.sh\"},\"Stop\":{\"cmd\":\"$CLAUDE_HOOK_DIR/shutdown.sh\"}}"
+# The shutdown voice also means "your turn": Stop (answer finished) and PermissionRequest (Claude stopped on a
+# question, a plan to approve or a permission dialog; Stop does not fire there). No matcher on purpose: one that
+# names ExitPlanMode makes Claude Code turn off the /plan sidebar.
+BASE_MAP="{\"SessionStart\":{\"cmd\":\"$CLAUDE_HOOK_DIR/startup.sh\"},\"UserPromptSubmit\":{\"cmd\":\"$CLAUDE_HOOK_DIR/send.sh\"},\"Stop\":{\"cmd\":\"$CLAUDE_HOOK_DIR/shutdown.sh\"},\"PermissionRequest\":{\"cmd\":\"$CLAUDE_HOOK_DIR/shutdown.sh\"}}"
 GNOME_MAP="{\"MessageDisplay\":{\"cmd\":\"$CLAUDE_HOOK_DIR/gnome.sh\"},\"PostToolUse\":{\"cmd\":\"$CLAUDE_HOOK_DIR/gnome.sh\",\"matcher\":\"Write|Edit|MultiEdit\"},\"PreCompact\":{\"cmd\":\"$CLAUDE_HOOK_DIR/gnome.sh\"}}"
-# Hook maps — Cursor (hooks.json): send sound + the same gnome script on Cursor's equivalent events.
-CURSOR_SEND_MAP="{\"beforeSubmitPrompt\":\"$CURSOR_HOOKS_DIR/play-send-sound.sh\"}"
+# Hook maps — Cursor (hooks.json): send + agent finished, and the same gnome script on Cursor's equivalent events.
+# stop uses the very command Claude's Stop uses: Cursor also imports ~/.claude/settings.json and dedupes by command.
+CURSOR_BASE_MAP="{\"beforeSubmitPrompt\":\"$CURSOR_HOOKS_DIR/play-send-sound.sh\",\"stop\":\"$CLAUDE_HOOK_DIR/shutdown.sh\"}"
 CURSOR_GNOME_MAP="{\"afterAgentResponse\":\"$CLAUDE_HOOK_DIR/gnome.sh\",\"afterFileEdit\":\"$CLAUDE_HOOK_DIR/gnome.sh\",\"preCompact\":\"$CLAUDE_HOOK_DIR/gnome.sh\"}"
 
 # ---------------------------------------------------------------------------
@@ -237,7 +253,7 @@ if [ "$DO_UNINSTALL" = "1" ]; then
     rm -f "$BIN_DIR/cursor-with-sound"
     rm -f "$CURSOR_HOOKS_DIR/play-send-sound.sh"
     if [ -f "$CURSOR_HOOKS_FILE" ]; then
-        if merge_cursor remove "$CURSOR_SEND_MAP" && merge_cursor remove "$CURSOR_GNOME_MAP"; then
+        if merge_cursor remove "$CURSOR_BASE_MAP" && merge_cursor remove "$CURSOR_GNOME_MAP"; then
             echo "  Removed Cursor hooks from hooks.json"
         else
             echo "  Note: edit ~/.cursor/hooks.json to remove the wc3-sounds hooks (needs python3 or jq, and a valid JSON file)"
@@ -354,7 +370,7 @@ EOF
 fi
 chmod +x "$BIN_DIR/cursor-with-sound"
 
-# --- 3. Cursor: hooks (send sound + gnome) ---------------------------------
+# --- 3. Cursor: hooks (send + agent finished + gnome) ----------------------
 echo "[3/5] Configuring Cursor hooks..."
 cat > "$CURSOR_HOOKS_DIR/play-send-sound.sh" << EOF
 #!/bin/bash
@@ -369,8 +385,8 @@ echo '{"continue": true}'
 EOF
 chmod +x "$CURSOR_HOOKS_DIR/play-send-sound.sh"
 
-if merge_cursor add "$CURSOR_SEND_MAP"; then
-    echo "  Cursor send hook installed (beforeSubmitPrompt)"
+if merge_cursor add "$CURSOR_BASE_MAP"; then
+    echo "  Cursor send + agent-finished hooks installed (beforeSubmitPrompt / stop)"
     if [ "$GNOME" = "1" ]; then
         merge_cursor add "$CURSOR_GNOME_MAP" && echo "  Barony gnome hooks installed (afterAgentResponse / afterFileEdit / preCompact)"
     else
@@ -379,6 +395,7 @@ if merge_cursor add "$CURSOR_SEND_MAP"; then
 else
     echo "  Note: could not update ~/.cursor/hooks.json (needs python3 or jq, and a valid JSON file). Add these under \"hooks\":"
     echo "    beforeSubmitPrompt -> $CURSOR_HOOKS_DIR/play-send-sound.sh"
+    echo "    stop -> $CLAUDE_HOOK_DIR/shutdown.sh"
     if [ "$GNOME" = "1" ]; then
         echo "    afterAgentResponse, afterFileEdit, preCompact -> $CLAUDE_HOOK_DIR/gnome.sh"
     fi
@@ -390,6 +407,7 @@ for evt in startup send shutdown; do
     cat > "$CLAUDE_HOOK_DIR/$evt.sh" << EOF
 #!/bin/bash
 cat > /dev/null 2>&1 || true   # drain stdin
+$( [ "$evt" = shutdown ] && echo "date +%s > \"$CONFIG_DIR/turn.end\"   # the gnome reads it: the last message's squeak must not follow us" )
 SND="$SOUNDS_DIR/$evt.wav"
 # Only one voice at a time: WC3 voices outrank the gnome, so stop a gnome that is playing (or waiting its turn)
 G="\$(cut -d' ' -f1 "$CONFIG_DIR/gnome.pid" 2>/dev/null)"
@@ -442,11 +460,16 @@ TOKEN="\$now.\$RANDOM"; echo "\$TOKEN" > "$CONFIG_DIR/gnome.token"
 PREV="\$(cut -d' ' -f1 "$CONFIG_DIR/gnome.pid" 2>/dev/null)"
 set -m   # own process group, so a WC3 hook can stop us (player included) with kill -- -PID
 (
+  sleep 0.3   # the turn's last message and its Stop hook fire together, in any order: let Stop speak up first
   i=0
   while [ \$i -lt 40 ] && { kill -0 "\$(cat "$CONFIG_DIR/wc3.pid" 2>/dev/null)" 2>/dev/null || kill -0 "\$PREV" 2>/dev/null; }; do
     sleep 0.1; i=\$((i + 1))
   done
   [ "\$(cat "$CONFIG_DIR/gnome.token" 2>/dev/null)" = "\$TOKEN" ] || exit 0   # a newer gnome took over
+  # The turn ended with this message: the shutdown voice has the last word. Compared by time because the turn goes
+  # on after a question or a plan is answered, and the gnome must be back then.
+  end=\$(cat "$CONFIG_DIR/turn.end" 2>/dev/null || echo 0)
+  [ "\$((now - \${end:-0}))" -le 1 ] && exit 0
   $( [ "$PLATFORM" = "linux" ] && echo 'paplay "$SND" 2>/dev/null || aplay "$SND" 2>/dev/null' || echo 'afplay "$SND" 2>/dev/null' )
   [ "\$(cut -d' ' -f2 "$CONFIG_DIR/gnome.pid" 2>/dev/null)" = "\$TOKEN" ] && rm -f "$CONFIG_DIR/gnome.pid"
 ) >/dev/null 2>&1 </dev/null &
@@ -459,7 +482,7 @@ else
 fi
 
 if merge_claude add "$BASE_MAP"; then
-    echo "  Claude Code hooks installed (SessionStart / UserPromptSubmit / Stop)"
+    echo "  Claude Code hooks installed (SessionStart / UserPromptSubmit / Stop / PermissionRequest)"
     if [ "$GNOME" = "1" ]; then
         merge_claude add "$GNOME_MAP" && echo "  Barony gnome hooks installed (MessageDisplay / PostToolUse / PreCompact)"
     else
@@ -469,7 +492,7 @@ else
     echo "  Note: could not update ~/.claude/settings.json (needs python3 or jq, and a valid JSON file). Add these under \"hooks\":"
     echo "    SessionStart -> $CLAUDE_HOOK_DIR/startup.sh"
     echo "    UserPromptSubmit -> $CLAUDE_HOOK_DIR/send.sh"
-    echo "    Stop -> $CLAUDE_HOOK_DIR/shutdown.sh"
+    echo "    Stop, PermissionRequest -> $CLAUDE_HOOK_DIR/shutdown.sh"
     if [ "$GNOME" = "1" ]; then
         echo "    MessageDisplay, PostToolUse (matcher \"Write|Edit|MultiEdit\"), PreCompact -> $CLAUDE_HOOK_DIR/gnome.sh"
     fi
@@ -592,11 +615,11 @@ fi
 
 echo ""
 echo "Done! Theme '$THEME' configured for:"
-echo "  - Cursor      : startup, shutdown (wrapper) + send (hook)"
+echo "  - Cursor      : startup, shutdown (wrapper) + send, agent finished (hooks)"
 if [ "$GNOME" = "1" ]; then
     echo "                  + Barony gnome: each agent message, rules/plans/AGENTS.md edits, compact (random clip)"
 fi
-echo "  - Claude Code : startup, send, shutdown (hooks)"
+echo "  - Claude Code : startup, send, answer finished / waiting for you (hooks)"
 if [ "$GNOME" = "1" ]; then
     echo "                  + Barony gnome: progress text, memory, plan, CLAUDE.md, compact (random clip)"
 fi

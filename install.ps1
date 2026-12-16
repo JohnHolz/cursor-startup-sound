@@ -7,7 +7,7 @@ param()
 
 $ErrorActionPreference = "Stop"
 
-$VERSION     = "2.2.0"
+$VERSION     = "2.3.0"
 $EXT_VERSION = "2.0.0"   # VS Code extension (.vsix) version; bumped separately when extension/ changes
 $REPO_URL    = if ($env:WC3_REPO_URL) { $env:WC3_REPO_URL } else { "https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main" }
 $GNOME_CLIPS = 8         # sounds/gnome/gnome1..N.wav (Barony idle + spot voices; death screams left out)
@@ -63,10 +63,12 @@ function Merge-ClaudeHooks {
         $cmd = $spec.cmd
         $existing = @()
         if (($json.hooks.PSObject.Properties.Name -contains $event) -and $json.hooks.$event) {
-            $existing = @($json.hooks.$event | Where-Object {
-                $ours = $false
-                foreach ($h in @($_.hooks)) { if ($h.command -eq $cmd) { $ours = $true } }
-                -not $ours
+            # Drop our command only: an entry may also hold the user's own hooks; it goes away once empty
+            $existing = @(foreach ($entry in @($json.hooks.$event)) {
+                $old = @($entry.hooks)
+                $new = @($old | Where-Object { $_.command -ne $cmd })
+                if ($new.Count -eq $old.Count) { $entry }
+                elseif ($new.Count -gt 0) { $entry.hooks = $new; $entry }
             })
         }
         if ($Mode -eq 'add') {
@@ -88,10 +90,14 @@ function Merge-ClaudeHooks {
     return $true
 }
 
+# The shutdown voice also means "your turn": Stop (answer finished) and PermissionRequest (Claude stopped on a
+# question, a plan to approve or a permission dialog; Stop does not fire there). No matcher on purpose: one that
+# names ExitPlanMode makes Claude Code turn off the /plan sidebar.
 $claudeMap = @{
-    "SessionStart"     = @{ cmd = "$CLAUDE_HOOK_DIR\startup.bat" }
-    "UserPromptSubmit" = @{ cmd = "$CLAUDE_HOOK_DIR\send.bat" }
-    "Stop"             = @{ cmd = "$CLAUDE_HOOK_DIR\shutdown.bat" }
+    "SessionStart"      = @{ cmd = "$CLAUDE_HOOK_DIR\startup.bat" }
+    "UserPromptSubmit"  = @{ cmd = "$CLAUDE_HOOK_DIR\send.bat" }
+    "Stop"              = @{ cmd = "$CLAUDE_HOOK_DIR\shutdown.bat" }
+    "PermissionRequest" = @{ cmd = "$CLAUDE_HOOK_DIR\shutdown.bat" }
 }
 # Barony gnome: one script for 3 events
 $gnomeMap = @{
@@ -143,8 +149,12 @@ function Merge-CursorHooks {
     return $true
 }
 
-# Cursor hooks.json: send sound + the same gnome script on Cursor's equivalent events
-$cursorSendMap  = @{ "beforeSubmitPrompt" = "$CURSOR_HOOKS_DIR\play-send-sound.bat" }
+# Cursor hooks.json: send + agent finished, and the same gnome script on Cursor's equivalent events.
+# stop uses the very command Claude's Stop uses: Cursor also imports ~/.claude/settings.json and dedupes by command.
+$cursorBaseMap = @{
+    "beforeSubmitPrompt" = "$CURSOR_HOOKS_DIR\play-send-sound.bat"
+    "stop"               = "$CLAUDE_HOOK_DIR\shutdown.bat"
+}
 $cursorGnomeMap = @{
     "afterAgentResponse" = "$CLAUDE_HOOK_DIR\gnome.bat"
     "afterFileEdit"      = "$CLAUDE_HOOK_DIR\gnome.bat"
@@ -162,7 +172,7 @@ if ($DO_UNINSTALL) {
     Remove-Item -Force "$CURSOR_HOOKS_DIR\play-send-sound.bat" -ErrorAction SilentlyContinue
     Remove-Item "$env:USERPROFILE\Desktop\Cursor (with sound).lnk" -ErrorAction SilentlyContinue
     if (Test-Path $CURSOR_HOOKS_FILE) {
-        if ((Merge-CursorHooks -Mode 'remove' -Map $cursorSendMap) -and (Merge-CursorHooks -Mode 'remove' -Map $cursorGnomeMap)) {
+        if ((Merge-CursorHooks -Mode 'remove' -Map $cursorBaseMap) -and (Merge-CursorHooks -Mode 'remove' -Map $cursorGnomeMap)) {
             Write-Host "  Removed Cursor hooks from hooks.json"
         } else {
             Write-Host "  Note: edit ~/.cursor/hooks.json to remove the wc3-sounds hooks" -ForegroundColor Yellow
@@ -235,7 +245,7 @@ start /b powershell -NoProfile -WindowStyle Hidden -Command "(New-Object Media.S
 powershell -NoProfile -WindowStyle Hidden -Command "(New-Object Media.SoundPlayer '$SOUNDS_DIR\shutdown.wav').PlaySync()"
 "@ | Set-Content -Path $wrapperPath -Encoding ASCII
 
-# --- 3. Cursor hooks (send sound + gnome) ----------------------------------
+# --- 3. Cursor hooks (send + agent finished + gnome) -----------------------
 Write-Host "[3/5] Configuring Cursor hooks..."
 $hookPs1 = "$CURSOR_HOOKS_DIR\play-send-sound.ps1"
 @"
@@ -249,8 +259,8 @@ $hookBat = "$CURSOR_HOOKS_DIR\play-send-sound.bat"
 powershell -NoProfile -WindowStyle Hidden -File "$hookPs1"
 "@ | Set-Content -Path $hookBat -Encoding ASCII
 
-if (Merge-CursorHooks -Mode 'add' -Map $cursorSendMap) {
-    Write-Host "  Cursor send hook installed (beforeSubmitPrompt)"
+if (Merge-CursorHooks -Mode 'add' -Map $cursorBaseMap) {
+    Write-Host "  Cursor send + agent-finished hooks installed (beforeSubmitPrompt / stop)"
     if ($GNOME) {
         if (Merge-CursorHooks -Mode 'add' -Map $cursorGnomeMap) { Write-Host "  Barony gnome hooks installed (afterAgentResponse / afterFileEdit / preCompact)" }
     } else {
@@ -259,6 +269,7 @@ if (Merge-CursorHooks -Mode 'add' -Map $cursorSendMap) {
 } else {
     Write-Host "  Note: could not update ~/.cursor/hooks.json (not valid JSON). Add these hooks manually:" -ForegroundColor Yellow
     Write-Host "    beforeSubmitPrompt -> $hookBat"
+    Write-Host "    stop -> $CLAUDE_HOOK_DIR\shutdown.bat"
     if ($GNOME) { Write-Host "    afterAgentResponse, afterFileEdit, preCompact -> $CLAUDE_HOOK_DIR\gnome.bat" }
 }
 
@@ -327,7 +338,7 @@ powershell -NoProfile -WindowStyle Hidden -File "$gnomePs1"
 }
 
 if (Merge-ClaudeHooks -Mode 'add' -Map $claudeMap) {
-    Write-Host "  Claude Code hooks installed (SessionStart / UserPromptSubmit / Stop)"
+    Write-Host "  Claude Code hooks installed (SessionStart / UserPromptSubmit / Stop / PermissionRequest)"
     if ($GNOME) {
         if (Merge-ClaudeHooks -Mode 'add' -Map $gnomeMap) { Write-Host "  Barony gnome hooks installed (MessageDisplay / PostToolUse / PreCompact)" }
     } else {
@@ -392,9 +403,9 @@ if (Test-Path $CURSOR_PATH) {
 
 Write-Host ""
 Write-Host "Done! Theme '$THEME' configured for:" -ForegroundColor Green
-Write-Host "  - Cursor      : startup, shutdown (wrapper) + send (hook)"
+Write-Host "  - Cursor      : startup, shutdown (wrapper) + send, agent finished (hooks)"
 if ($GNOME) { Write-Host "                  + Barony gnome: each agent message, rules/plans/AGENTS.md edits, compact (random clip)" }
-Write-Host "  - Claude Code : startup, send, shutdown (hooks)"
+Write-Host "  - Claude Code : startup, send, answer finished / waiting for you (hooks)"
 if ($GNOME) { Write-Host "                  + Barony gnome: progress text, memory, plan, CLAUDE.md, compact (random clip)" }
 Write-Host "  - VS Code     : startup, shutdown (extension, if 'code' present)"
 $vsExtra = if ($GNOME) { ", gnome (every tool call, compact)" } else { "" }

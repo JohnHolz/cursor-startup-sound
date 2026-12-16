@@ -61,6 +61,8 @@ EOF
 
 echo "== install (twice, must be idempotent)"
 bash "$REPO/install.sh" --theme human </dev/null >"$T/install1.log" 2>&1 || { fail "install.sh exit 0" "$(tail -5 "$T/install1.log")"; }
+# the user adds a hook of their own inside the very entry we created (same "hooks" array as send.sh)
+jq '(.hooks.UserPromptSubmit[0].hooks) += [{"type":"command","command":"/usr/local/bin/friday.sh","timeout":10}]' "$CLAUDE_SETTINGS" > "$T/s.json" && mv "$T/s.json" "$CLAUDE_SETTINGS"
 bash "$REPO/install.sh" --theme human </dev/null >"$T/install2.log" 2>&1 || { fail "install.sh re-run exit 0" "$(tail -5 "$T/install2.log")"; }
 
 echo "== Cursor hooks.json"
@@ -75,6 +77,7 @@ done
 GNOME_SH="$(jqh '.hooks.afterAgentResponse[0].command')"
 SEND_SH="$(jqh '.hooks.beforeSubmitPrompt[0].command')"
 check "gnome hook script exists and is executable" test -x "$GNOME_SH"
+check "stop -> exactly one shutdown hook (agent finished)" test "$(jqh '[.hooks.stop[]?.command] | map(select(endswith("/shutdown.sh"))) | length')" = "1"
 
 echo "== Claude Code settings.json (unchanged behaviour)"
 jqc() { jq -r "$1" "$CLAUDE_SETTINGS"; }
@@ -84,12 +87,20 @@ for evt in MessageDisplay PostToolUse PreCompact; do
     check "$evt -> exactly one gnome hook" test "$(jqc "[.hooks.$evt[].hooks[].command] | map(select(endswith(\"gnome.sh\"))) | length")" = "1"
 done
 check "same gnome script shared by Cursor and Claude Code" test "$(jqc '.hooks.PreCompact[0].hooks[0].command')" = "$GNOME_SH"
+SHUTDOWN_SH="$(jqc '.hooks.Stop[0].hooks[0].command')"
+for evt in Stop PermissionRequest; do
+    check "$evt -> exactly one shutdown hook" test "$(jqc "[.hooks.$evt[]?.hooks[].command] | map(select(endswith(\"/shutdown.sh\"))) | length")" = "1"
+done
+check "PermissionRequest has no matcher (an ExitPlanMode matcher would turn off the /plan sidebar)" test "$(jqc '[.hooks.PermissionRequest[]? | has("matcher")] | tostring')" = "[false]"
+check "Cursor stop runs the same command as Claude's Stop (Cursor imports Claude hooks and dedupes by command)" test "$(jqh '.hooks.stop[0].command')" = "$SHUTDOWN_SH"
+check "keeps a user hook that shares our entry" test "$(jqc '[.hooks.UserPromptSubmit[].hooks[] | select(.command == "/usr/local/bin/friday.sh") | .timeout] | tostring')" = "[10]"
+check "send hook not duplicated next to it"    test "$(jqc '[.hooks.UserPromptSubmit[].hooks[].command] | map(select(endswith("/send.sh"))) | length')" = "1"
 
 echo "== VS Code: ~/.copilot/hooks/wc3-sounds.json (Copilot agent hooks read this dir by default)"
 COPILOT_HOOKS="$HOME/.copilot/hooks/wc3-sounds.json"
 jqv() { jq -r "$1" "$COPILOT_HOOKS" 2>/dev/null; }
 check "hook file exists and is valid JSON"  jq -e . "$COPILOT_HOOKS"
-check "UserPromptSubmit -> send hook"       test "$(jqv '.hooks.UserPromptSubmit[0].command')" = "$(jqc '.hooks.UserPromptSubmit[0].hooks[0].command')"
+check "UserPromptSubmit -> send hook"       test "$(jqv '.hooks.UserPromptSubmit[0].command')" = "$(jqc '[.hooks.UserPromptSubmit[].hooks[].command] | map(select(endswith("/send.sh")))[0]')"
 check "Stop -> shutdown hook"               test "$(jqv '.hooks.Stop[0].command')" = "$(jqc '.hooks.Stop[0].hooks[0].command')"
 check "PostToolUse -> gnome (every tool)"   test "$(jqv '.hooks.PostToolUse[0].command')" = "$GNOME_SH"
 check "PreCompact -> gnome"                 test "$(jqv '.hooks.PreCompact[0].command')" = "$GNOME_SH"
@@ -164,11 +175,44 @@ check "send hook still answers continue:true" grep -q '"continue": *true' "$T/se
 check "send hook plays send.wav"            grep -q 'send.wav' "$WC3_TEST_LOG"
 kill "$FAKE_GNOME" 2>/dev/null
 
+echo "== shutdown.sh: the agent finished, or stopped to wait for the user"
+# run_shutdown <json>: run the hook Claude Code / Cursor call, wait for the (async) player. Sets $OUT and $PLAYED.
+run_shutdown() {
+    rm -f "$CONFIG_DIR/gnome.pid" "$CONFIG_DIR/wc3.pid" "$WC3_TEST_LOG"
+    OUT="$(printf '%s' "$1" | bash "$SHUTDOWN_SH")"
+    local i=0
+    while [ $i -lt 20 ] && [ ! -s "$WC3_TEST_LOG" ]; do sleep 0.1; i=$((i + 1)); done
+    PLAYED="$(cat "$WC3_TEST_LOG" 2>/dev/null || true)"
+}
+for tool in AskUserQuestion ExitPlanMode; do
+    run_shutdown "{\"session_id\":\"s\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"$tool\",\"tool_input\":{}}"
+    check "PermissionRequest ($tool) plays shutdown.wav" test "${PLAYED##*/}" = "shutdown.wav"
+    check "PermissionRequest ($tool) prints nothing (stdout could answer the dialog)" test -z "$OUT"
+done
+run_shutdown '{"hook_event_name":"stop","status":"completed","loop_count":0}'
+check "Cursor stop plays shutdown.wav" test "${PLAYED##*/}" = "shutdown.wav"
+
+echo "== end of turn: Stop and the last message's gnome fire together, only the shutdown voice may be heard"
+LAST_MSG='{"session_id":"s","hook_event_name":"MessageDisplay","final":true,"delta":"bye"}'
+turn_end() { # turn_end <first script> <second script>: run both back to back, then list every clip played
+    rm -f "$CONFIG_DIR"/gnome.* "$CONFIG_DIR/wc3.pid" "$CONFIG_DIR/turn.end" "$WC3_TEST_LOG"
+    printf '%s' "$LAST_MSG" | bash "$1" >/dev/null; printf '%s' "$LAST_MSG" | bash "$2" >/dev/null
+    sleep 1.5
+    PLAYED="$(sed 's#.*/##' "$WC3_TEST_LOG" 2>/dev/null | tr '\n' ' ')"
+}
+turn_end "$SHUTDOWN_SH" "$GNOME_SH"
+check "Stop first, gnome right after -> only shutdown.wav (played: $PLAYED)" test "$PLAYED" = "shutdown.wav "
+turn_end "$GNOME_SH" "$SHUTDOWN_SH"
+check "gnome first, Stop right after -> only shutdown.wav (played: $PLAYED)" test "$PLAYED" = "shutdown.wav "
+echo "$(( $(date +%s) - 5 ))" > "$CONFIG_DIR/turn.end"
+plays "gnome is back once the turn goes on (question answered 5 s ago)" "$LAST_MSG"
+
 echo "== uninstall"
 bash "$REPO/install.sh" --uninstall </dev/null >"$T/uninstall.log" 2>&1 || fail "uninstall exit 0" "$(tail -5 "$T/uninstall.log")"
 check "Cursor: user's own hook kept"       test "$(jqh '.hooks.beforeShellExecution[0].command')" = "/usr/local/bin/audit.sh"
 check "Cursor: all wc3 hooks removed"      test "$(jqh '[.hooks[][] | .command] | map(select(test("wc3-sounds|play-send-sound|gnome"))) | length')" = "0"
 check "Claude: user's own hook kept"       test "$(jqc '.hooks.Notification[0].hooks[0].command')" = "/usr/local/bin/notify.sh"
+check "Claude: user hook that shared our entry kept" test "$(jqc '[.hooks.UserPromptSubmit[]?.hooks[].command] | tostring')" = '["/usr/local/bin/friday.sh"]'
 check "Claude: all wc3 hooks removed"      test "$(jqc '[.hooks[][] | .hooks[].command] | map(select(test("wc3-sounds"))) | length')" = "0"
 check "gnome script removed"               test ! -e "$GNOME_SH"
 check "VS Code: hook file removed"         test ! -e "$COPILOT_HOOKS"
@@ -176,6 +220,8 @@ check "VS Code: hook file removed"         test ! -e "$COPILOT_HOOKS"
 echo "== --no-gnome keeps the WC3 voices but drops every gnome hook"
 bash "$REPO/install.sh" --theme human --no-gnome </dev/null >"$T/install3.log" 2>&1 || fail "install.sh --no-gnome exit 0" "$(tail -5 "$T/install3.log")"
 check "Cursor: send hook present"          test "$(jqh '.hooks.beforeSubmitPrompt | length')" = "1"
+check "Cursor: stop hook present"          test "$(jqh '.hooks.stop | length')" = "1"
+check "Claude: PermissionRequest hook present" test "$(jqc '.hooks.PermissionRequest | length')" = "1"
 check "Cursor: no gnome hooks"             test "$(jqh '[.hooks[][] | .command] | map(select(endswith("gnome.sh"))) | length')" = "0"
 check "VS Code: send hook present"         test "$(jqv '.hooks.UserPromptSubmit | length')" = "1"
 check "VS Code: no gnome hooks"            test "$(jqv '[.hooks[][] | .command] | map(select(endswith("gnome.sh"))) | length')" = "0"
@@ -196,7 +242,7 @@ bash "$REPO/install.sh" --theme human </dev/null >"$T/install4.log" 2>&1; rc=$?
 check "installer exit 0"                   test "$rc" = "0"
 check "file untouched"                     test "$(cat "$CURSOR_HOOKS")" = "{ this is not json"
 check "installer prints a note"            grep -q 'could not update' "$T/install4.log"
-check "installer does not claim success"   bash -c "! grep -q 'Cursor send hook installed' '$T/install4.log'"
+check "installer does not claim success"   bash -c "! grep -q 'Cursor send + agent-finished hooks installed' '$T/install4.log'"
 check "no temp file left in \$TMPDIR"      bash -c "! ls '$T'/tmp.* >/dev/null 2>&1"
 rm -f "$CURSOR_HOOKS"
 

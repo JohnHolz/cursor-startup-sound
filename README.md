@@ -1,6 +1,7 @@
 # WC3 Editor Sounds 🔊
 
-Warcraft-3-style voices in your editor — on **startup**, **shutdown**, and when you **send a message to the AI**.
+Warcraft-3-style voices in your editor — on **startup**, **shutdown**, when you **send a message to the AI**, and when
+the AI **finishes or stops to wait for you** (same voice as shutdown: *"Job's done"* / *"Work complete!"*).
 
 Pick your faction:
 
@@ -19,11 +20,11 @@ Works in **Cursor**, **VS Code**, and **Claude Code** — installable via **CLI*
 
 ## What works where
 
-| Environment | Startup | Shutdown | Send | Gnome | How it's delivered |
-|-------------|:-------:|:--------:|:----:|:-----:|--------------------|
-| **Cursor**      | ✅ | ✅ | ✅ | ✅ | wrapper script + `~/.cursor/hooks.json` (`beforeSubmitPrompt`, plus `afterAgentResponse` / `afterFileEdit` / `preCompact` for the gnome) |
-| **VS Code**     | ✅ | ✅ | ✅* | ✅* | extension (`onStartupFinished` / `deactivate`) + `~/.copilot/hooks/wc3-sounds.json` (Copilot agent hooks: `UserPromptSubmit` / `Stop` / `PostToolUse` / `PreCompact`)* |
-| **Claude Code** | ✅ | ✅ | ✅ | ✅ | `~/.claude/settings.json` hooks (`SessionStart` / `Stop` / `UserPromptSubmit`, plus `MessageDisplay` / `PostToolUse` / `PreCompact` for the gnome) |
+| Environment | Startup | Shutdown | Send | AI finished | Gnome | How it's delivered |
+|-------------|:-------:|:--------:|:----:|:-----------:|:-----:|--------------------|
+| **Cursor**      | ✅ | ✅ | ✅ | ✅ | ✅ | wrapper script + `~/.cursor/hooks.json` (`beforeSubmitPrompt` / `stop`, plus `afterAgentResponse` / `afterFileEdit` / `preCompact` for the gnome) |
+| **VS Code**     | ✅ | ✅ | ✅* | ✅* | ✅* | extension (`onStartupFinished` / `deactivate`) + `~/.copilot/hooks/wc3-sounds.json` (Copilot agent hooks: `UserPromptSubmit` / `Stop` / `PostToolUse` / `PreCompact`)* |
+| **Claude Code** | ✅ | — | ✅ | ✅ | ✅ | `~/.claude/settings.json` hooks (`SessionStart` / `UserPromptSubmit` / `Stop` / `PermissionRequest`, plus `MessageDisplay` / `PostToolUse` / `PreCompact` for the gnome) |
 
 \* VS Code: send, *"Job's done"* after each answer, and the gnome ride on **Copilot agent hooks** (Preview,
 `chat.useHooks`, on by default) — they play in Copilot's agent mode, not in other chat extensions. VS Code has no
@@ -84,7 +85,7 @@ curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/
 ```
 
 The uninstaller removes our hooks from `~/.claude/settings.json` and `~/.cursor/hooks.json` **without touching
-your other hooks** (via `python3`/`jq` on Unix, native JSON on Windows) and deletes `~/.copilot/hooks/wc3-sounds.json`.
+your other hooks**, even ones you added inside the same entry as ours (via `python3`/`jq` on Unix, native JSON on Windows) and deletes `~/.copilot/hooks/wc3-sounds.json`.
 
 ---
 
@@ -97,6 +98,9 @@ your other hooks** (via `python3`/`jq` on Unix, native JSON on Windows) and dele
   [Copilot agent hooks](https://code.visualstudio.com/docs/copilot/customization/hooks), read from
   `~/.copilot/hooks/*.json` (we write our own file there, so nothing of yours is merged or changed); the
   optional keybinding remains for other chats.
+- **AI finished** — the shutdown voice, so you know it's your turn. Claude Code: `Stop` (answer finished) and
+  `PermissionRequest` (it stopped on a question, a plan to approve or a permission dialog, where `Stop` doesn't
+  fire). Cursor: `stop`. VS Code: `Stop` via Copilot agent hooks.
 - **Gnome** — one hook script (`gnome.sh` / `gnome.bat`) shared by all three editors; it looks at
   `hook_event_name` to know who called:
   - *Claude Code*: `MessageDisplay` (fires per batch of streamed lines; only the `final` flush counts, so one
@@ -112,8 +116,9 @@ your other hooks** (via `python3`/`jq` on Unix, native JSON on Windows) and dele
   `{}` on stdout (every editor parses hook output as JSON) except on `MessageDisplay`, where stdout would
   replace the text on screen.
 - **Only one voice at a time** — WC3 voices outrank the gnome: a WC3 hook (Claude Code or Cursor) stops a gnome
-  that is playing or waiting, and the gnome waits for a WC3 voice to finish before squeaking (Linux/macOS; on
-  Windows the hooks can't track playback, so only the cooldown applies).
+  that is playing or waiting, and the gnome waits for a WC3 voice to finish before squeaking. When the turn ends
+  the shutdown voice has the last word: the gnome of that last message stays quiet (Linux/macOS; on Windows the
+  hooks can't track playback, so only the cooldown applies).
 - **Audio players** — `afplay` (macOS), `paplay`/`aplay` (Linux), `Media.SoundPlayer` (Windows).
 
 ## Requirements

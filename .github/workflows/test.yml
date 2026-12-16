@@ -1,0 +1,25 @@
+name: test
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sound packs follow RULES.md
+        run: bash tests/lint-packs.sh
+      - name: Installer (python3 merge)
+        run: bash tests/test-install.sh
+      - name: Installer (jq merge)
+        run: bash tests/test-install.sh --jq
+      - name: install.ps1 parses
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          $errors | ForEach-Object { Write-Host $_.Message }
+          if ($errors.Count) { exit 1 }

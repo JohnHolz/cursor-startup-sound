@@ -1,0 +1,3 @@
+# --gnome: the Barony gnome's idle and "spotted you" voices (its death screams are left out).
+title                   Barony gnome
+message,memory,compact  gnome1.wav gnome2.wav gnome3.wav gnome4.wav gnome5.wav gnome6.wav gnome7.wav gnome8.wav

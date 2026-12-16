@@ -1,29 +1,27 @@
 # WC3 Editor Sounds 🔊
 
-Warcraft-3-style voices in your editor — on **startup**, **shutdown**, when you **send a message to the AI**, and when
-the AI **finishes or stops to wait for you** (same voice as shutdown: *"Job's done"* / *"Work complete!"*).
+Game voices in your editor: when it **opens** and **closes**, when you **send a message to the AI**, when the AI
+**finishes or stops to wait for you**, and more. Pick your sound packs, one flag each:
 
-Pick your faction:
+```bash
+install.sh --wc3 --lol --gnome
+```
 
-| Theme | Voice | Startup | Send | Shutdown |
-|-------|-------|---------|------|----------|
+| Pack | Voices | When |
+|------|--------|------|
+| `--wc3` | Warcraft III: Peon (`--theme orc`) or Peasant (`--theme human`) | open, close, send, AI finished or waiting for you |
+| `--gnome` | Barony gnome, one of 8 random squeaks | each AI message mid-work, memory / plan / instruction edits, context compaction |
+| `--lol` | League of Legends: Rammus *"OK"*, Yasuo *"Sorye ge ton"*, Singed's death | send and handing work to another agent, pull request opened, something failed |
+
+If two packs have a sound for the same moment, one of them is picked at random. **Want to add a pack?** It is a folder
+with the clips and a small text file, no code: see [RULES.md](RULES.md).
+
+The `--wc3` voices:
+
+| Theme | Voice | Open | Send | Close / AI finished |
+|-------|-------|------|------|---------------------|
 | `human` | Peasant | *"Ready to work!"* | *"Yes?"* | *"Job's done"* |
 | `orc`   | Peon    | *"Ready to work!"* | *"What you want?"* | *"Work complete!"* |
-
-**Bonus:** a **Barony gnome** squeaks — one of 8 random clips — every time the agent finishes a step, edits its
-own instructions (memory, plans, `CLAUDE.md`, `AGENTS.md`, Cursor rules), or compacts context. Works in
-**Claude Code**, **Cursor** and **VS Code** (Copilot agent hooks). Opt out with `--no-gnome`.
-
-**Bonus (opt-in, `--lol`):** a **League of Legends** pack for agent work, in **Claude Code** and **Cursor**:
-
-| Voice | When | Claude Code hook | Cursor hook |
-|-------|------|------------------|-------------|
-| Rammus *"OK"* | you send the agent a message, or it hands work to another agent | `UserPromptSubmit`, `PreToolUse` (`Agent\|Task\|SendMessage`) | `beforeSubmitPrompt`, `subagentStart` |
-| Yasuo *"Sorye ge ton"* | a pull request is opened | `PostToolUse` (`gh pr create` printed a `/pull/N` URL, or an MCP `create_pull_request` tool) | `afterShellExecution` (same check) |
-| Singed death | something fails | `PostToolUseFailure` / `StopFailure` | `stop` with `status: "error"` |
-
-Singed plays at most once every 3 s so a burst of failing tools gives one death. Re-run the installer without
-`--lol` (or with `--no-lol`) to remove it.
 
 Works in **Cursor**, **VS Code**, and **Claude Code** — installable via **CLI** or as a **VS Code extension**.
 
@@ -31,35 +29,45 @@ Works in **Cursor**, **VS Code**, and **Claude Code** — installable via **CLI*
 
 ## What works where
 
-| Environment | Startup | Shutdown | Send | AI finished | Gnome | How it's delivered |
-|-------------|:-------:|:--------:|:----:|:-----------:|:-----:|--------------------|
-| **Cursor**      | ✅ | ✅ | ✅ | ✅ | ✅ | wrapper script + `~/.cursor/hooks.json` (`beforeSubmitPrompt` / `stop`, plus `afterAgentResponse` / `afterFileEdit` / `preCompact` for the gnome) |
-| **VS Code**     | ✅ | ✅ | ✅* | ✅* | ✅* | extension (`onStartupFinished` / `deactivate`) + `~/.copilot/hooks/wc3-sounds.json` (Copilot agent hooks: `UserPromptSubmit` / `Stop` / `PostToolUse` / `PreCompact`)* |
-| **Claude Code** | ✅ | — | ✅ | ✅ | ✅ | `~/.claude/settings.json` hooks (`SessionStart` / `UserPromptSubmit` / `Stop` / `PermissionRequest`, plus `MessageDisplay` / `PostToolUse` / `PreCompact` for the gnome) |
+| Moment | Claude Code | Cursor | VS Code* |
+|--------|-------------|--------|----------|
+| open | `SessionStart` | wrapper script | extension |
+| close | — | wrapper script | extension |
+| send | `UserPromptSubmit` | `beforeSubmitPrompt` | `UserPromptSubmit` |
+| AI finished | `Stop` | `stop` | `Stop` |
+| AI waiting for you (question, plan, permission) | `PermissionRequest` | — | — |
+| work handed to another agent | `PreToolUse` (`Agent`, `Task`, `SendMessage`) | `subagentStart` | — |
+| pull request opened | `PostToolUse` (`gh pr create` printed the PR's URL, or an MCP `create_pull_request` tool) | `afterShellExecution` (same check) | — |
+| something failed | `PostToolUseFailure`, `StopFailure` | `stop` with `status: "error"` | — |
+| AI message mid-work | `MessageDisplay` | `afterAgentResponse` | `PostToolUse` (every tool call) |
+| memory / plan / instructions edited | `PostToolUse` | `afterFileEdit` | — |
+| context compacted | `PreCompact` | `preCompact` | `PreCompact` |
 
-\* VS Code: send, *"Job's done"* after each answer, and the gnome ride on **Copilot agent hooks** (Preview,
-`chat.useHooks`, on by default) — they play in Copilot's agent mode, not in other chat extensions. VS Code has no
-per-message hook, so the gnome there squeaks on every tool call instead. The extension's optional send
-keybinding (off by default) stays as a fallback for other chats. If you have turned on `chat.useClaudeHooks`,
-VS Code also runs the Claude Code hooks from `~/.claude/settings.json` and every voice would play twice; in that
-case delete `~/.copilot/hooks/wc3-sounds.json` and let the Claude Code hooks do the work.
+The hooks live in `~/.claude/settings.json`, `~/.cursor/hooks.json` and `~/.copilot/hooks/wc3-sounds.json`. Only the
+events your packs use are registered.
+
+\* VS Code: everything but open and close rides on **Copilot agent hooks** (Preview, `chat.useHooks`, on by default), so
+it plays in Copilot's agent mode, not in other chat extensions. The extension has the `--wc3` voices only; its optional
+send keybinding (off by default) stays as a fallback for other chats. If you have turned on `chat.useClaudeHooks`,
+VS Code also runs the Claude Code hooks from `~/.claude/settings.json` and every voice would play twice; in that case
+delete `~/.copilot/hooks/wc3-sounds.json` and let the Claude Code hooks do the work.
 
 ---
 
 ## Install — CLI (Cursor + VS Code + Claude Code)
 
-Configures all three at once and lets you pick a theme.
+Configures all three at once.
 
 ### Linux / macOS
 ```bash
+# choose your packs:
+curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh | bash -s -- --wc3 --theme orc --lol --gnome
+# the default, --wc3 --gnome:
 curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh | bash
-# non-interactive theme:
-curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh | bash -s -- --theme orc
-# without the gnome:
-curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh | bash -s -- --no-gnome
-# with the League pack (Rammus / Yasuo / Singed):
-curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh | bash -s -- --lol
 ```
+
+Exactly the packs you name are installed, so run it again with other flags to add or remove packs. Without pack flags it
+updates the ones you already have.
 
 ### Windows (PowerShell)
 ```powershell
@@ -104,34 +112,18 @@ your other hooks**, even ones you added inside the same entry as ours (via `pyth
 
 ## How it works
 
-- **Startup / Shutdown** — CLI: a wrapper that plays sounds before/after launching Cursor. Extension:
-  plays in `activate()` (`onStartupFinished`) and `deactivate()` (detached so it outlives the window).
-- **Send** — Cursor: [`beforeSubmitPrompt` hook](https://cursor.com/docs/agent/hooks). Claude Code:
-  `UserPromptSubmit` hook. VS Code: `UserPromptSubmit` via
-  [Copilot agent hooks](https://code.visualstudio.com/docs/copilot/customization/hooks), read from
-  `~/.copilot/hooks/*.json` (we write our own file there, so nothing of yours is merged or changed); the
-  optional keybinding remains for other chats.
-- **AI finished** — the shutdown voice, so you know it's your turn. Claude Code: `Stop` (answer finished) and
-  `PermissionRequest` (it stopped on a question, a plan to approve or a permission dialog, where `Stop` doesn't
-  fire). Cursor: `stop`. VS Code: `Stop` via Copilot agent hooks.
-- **Gnome** — one hook script (`gnome.sh` / `gnome.bat`) shared by all three editors; it looks at
-  `hook_event_name` to know who called:
-  - *Claude Code*: `MessageDisplay` (fires per batch of streamed lines; only the `final` flush counts, so one
-    clip per assistant message), `PostToolUse` for `Write|Edit|MultiEdit` (only when the file is under
-    `~/.claude/projects/*/memory/`, `~/.claude/plans/`, or is a `CLAUDE.md`), and `PreCompact`.
-  - *Cursor*: `afterAgentResponse` (one clip per assistant message), `afterFileEdit` (only `.cursor/rules/`,
-    `.cursor/plans/`, `.cursorrules`, `AGENTS.md`, `CLAUDE.md`), and `preCompact`.
-  - *VS Code*: `PostToolUse` on every tool call (there is no per-message event, and VS Code ignores hook
-    matchers) and `PreCompact`.
-
-  It picks one of 8 clips at random (the gnome's idle and "spotted you" voices; its death screams are left
-  out); a 3 s cooldown, longer than the longest clip, keeps two clips from ever overlapping. The script answers
-  `{}` on stdout (every editor parses hook output as JSON) except on `MessageDisplay`, where stdout would
-  replace the text on screen.
-- **Only one voice at a time** — WC3 voices outrank the gnome: a WC3 hook (Claude Code or Cursor) stops a gnome
-  that is playing or waiting, and the gnome waits for a WC3 voice to finish before squeaking. When the turn ends
-  the shutdown voice has the last word: the gnome of that last message stays quiet (Linux/macOS; on Windows the
-  hooks can't track playback, so only the cooldown applies).
+- **One script** — every hook calls `play.sh`. It works out the moment from `hook_event_name`, picks a random clip among
+  the installed packs that have one for it, and plays it. It answers `{}` on stdout (editors parse hook output as JSON)
+  except on `MessageDisplay`, where stdout would replace the text on screen, and on `PermissionRequest`, where it could
+  answer the dialog for you.
+- **Open / close** — CLI: a wrapper that plays sounds before and after launching Cursor. Extension: plays in `activate()`
+  (`onStartupFinished`) and `deactivate()` (detached so it outlives the window).
+- **Only one sound at a time** — messages, memory edits and compaction are background: they wait for silence. Every other
+  moment is a voice and stops whatever is playing. When the turn ends, the voice has the last word: the background sound
+  of that last message stays quiet. Background sounds play at most once every 3 s, and so does each of the moments that
+  come in bursts (failures, subagents, permission dialogs).
+- **Windows** — `install.ps1` installs `--wc3` and `--gnome`; choosing packs by flag is not there yet, and its hooks can't
+  track playback, so there only the gnome's cooldown applies.
 - **Audio players** — `afplay` (macOS), `paplay`/`aplay` (Linux), `Media.SoundPlayer` (Windows).
 
 ## Requirements
@@ -143,11 +135,12 @@ manual steps if neither is present).
 ## Development
 
 ```bash
+bash tests/lint-packs.sh          # checks every sound pack against RULES.md
 bash tests/test-install.sh        # installs into a throwaway $HOME with fake players, feeds every editor's hook JSON
 bash tests/test-install.sh --jq   # same, with python3 hidden so the jq merge path is exercised
 ```
 
 ## License
 
-Code: MIT. Sound clips are Warcraft III assets © Blizzard Entertainment and Barony assets © Turning Wheel LLC,
-included for personal use.
+Code: MIT. Sound clips are Warcraft III assets © Blizzard Entertainment, Barony assets © Turning Wheel LLC and League of
+Legends assets © Riot Games, included for personal use.

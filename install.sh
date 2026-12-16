@@ -1,43 +1,50 @@
 #!/bin/bash
 # WC3 Editor Sounds - Cross-platform installer (Linux/macOS)
-# Plays Warcraft-3-style sounds in Cursor, VS Code and Claude Code.
+# Plays game voices in Cursor, VS Code and Claude Code. One sound pack = one folder in sounds/ = one flag.
+# Adding a pack needs NO change here: see RULES.md.
 # https://github.com/JohnHolz/cursor-startup-sound
 set -e
 
-VERSION="2.3.0"
+VERSION="2.4.0"
 EXT_VERSION="2.0.0"   # VS Code extension (.vsix) version; bumped separately when extension/ changes
 REPO_URL="${WC3_REPO_URL:-https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main}"
-GNOME_CLIPS=8         # sounds/gnome/gnome1..N.wav (Barony idle + spot voices; death screams left out)
+DEFAULT_PACKS="wc3 gnome"   # first install without pack flags
+THEME_PACK="wc3"            # the pack --theme belongs to; the VS Code extension carries the same voices
 
 # ---------------------------------------------------------------------------
 # Args
 # ---------------------------------------------------------------------------
 THEME="${WC3_THEME:-}"
-GNOME="${WC3_GNOME:-1}"
-LOL="${WC3_LOL:-0}"
+PACKS=""                    # packs asked for by flag
+NO_GNOME=0
+[ "${WC3_GNOME:-1}" = "0" ] && NO_GNOME=1
 DO_UNINSTALL=0
+
+die() { echo "$1" >&2; exit 1; }
+has_word() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }   # has_word "<list>" <word>
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --uninstall|-u) DO_UNINSTALL=1 ;;
-        --theme)        THEME="$2"; shift ;;
+        --theme)        THEME="${2:-}"; [ $# -gt 1 ] && shift ;;
         --theme=*)      THEME="${1#*=}" ;;
-        --no-gnome)     GNOME=0 ;;
-        --lol)          LOL=1 ;;
-        --no-lol)       LOL=0 ;;
+        --no-gnome)     NO_GNOME=1 ;;
         --help|-h)
             echo "WC3 Editor Sounds installer v$VERSION"
             echo ""
-            echo "Usage: install.sh [--theme human|orc] [--no-gnome] [--lol] [--uninstall]"
+            echo "Usage: install.sh [--<pack> ...] [--theme human|orc] [--uninstall]"
             echo ""
-            echo "  --theme human|orc   Sound theme (default: human). Or set WC3_THEME."
-            echo "  --no-gnome          Skip the Barony gnome (agent step / instructions edit / compact squeak in all three editors). Or WC3_GNOME=0."
-            echo "  --lol               League voices for agent work: Rammus \"OK\" (each message to the agent, and"
-            echo "                      each agent -> subagent request),"
-            echo "                      Yasuo \"Sorye ge ton\" (PR opened), Singed death (error). Or WC3_LOL=1."
-            echo "                      Off by default; re-run without it (or with --no-lol) to remove."
+            echo "  --<pack>            Install this sound pack; repeat for more (--wc3 --gnome ...). Exactly the packs you"
+            echo "                      name are installed. Without any: the ones you already have, or --wc3 --gnome."
+            echo "                      All packs: https://github.com/JohnHolz/cursor-startup-sound/tree/main/sounds"
+            echo "  --theme human|orc   Voice of the wc3 pack (default: human), which it also selects. Or set WC3_THEME."
+            echo "  --no-gnome          Leave the gnome out. Or WC3_GNOME=0."
             echo "  --uninstall, -u     Remove everything this installer created."
             exit 0 ;;
-        *) echo "Unknown option: $1"; exit 1 ;;
+        --*)
+            [[ "${1#--}" =~ ^[a-z0-9]+$ ]] || die "Unknown option: $1"
+            has_word "$PACKS" "${1#--}" || PACKS="$PACKS ${1#--}" ;;
+        *) die "Unknown option: $1" ;;
     esac
     shift
 done
@@ -47,7 +54,7 @@ OS="$(uname -s)"
 case "$OS" in
     Linux*)  PLATFORM="linux";;
     Darwin*) PLATFORM="macos";;
-    *)       echo "Unsupported OS: $OS"; exit 1;;
+    *)       die "Unsupported OS: $OS";;
 esac
 
 # ---------------------------------------------------------------------------
@@ -55,124 +62,79 @@ esac
 # ---------------------------------------------------------------------------
 BIN_DIR="$HOME/.local/bin"
 CONFIG_DIR="$HOME/.config/wc3-sounds"
-CURSOR_HOOKS_DIR="$HOME/.cursor/hooks"
 CURSOR_HOOKS_FILE="$HOME/.cursor/hooks.json"
 CLAUDE_SETTINGS="$HOME/.claude/settings.json"
-CLAUDE_HOOK_DIR="$CONFIG_DIR/claude-hooks"          # hook scripts shared by Claude Code, Cursor and VS Code
+HOOK_DIR="$CONFIG_DIR/claude-hooks"
+PLAY="$HOOK_DIR/play.sh"                                    # the one hook script, shared by every editor
+LEGACY_SEND="$HOME/.cursor/hooks/play-send-sound.sh"        # Cursor send hook up to v2.3
 COPILOT_HOOKS_FILE="$HOME/.copilot/hooks/wc3-sounds.json"   # VS Code Copilot agent hooks (a file we own)
 
 if [ "$PLATFORM" = "linux" ]; then
     SOUNDS_DIR="$HOME/.local/share/wc3-sounds"
     APPS_DIR="$HOME/.local/share/applications"
-    PLAY_LINE='paplay "$1" 2>/dev/null || aplay "$1" 2>/dev/null'
 else
     SOUNDS_DIR="$HOME/Library/Application Support/wc3-sounds"
-    PLAY_LINE='afplay "$1" 2>/dev/null'
 fi
 
 # ---------------------------------------------------------------------------
-# settings.json merge helper (Claude Code) — preserves existing user hooks
-#   merge_claude add|remove '<json map>'
-# Map: {"<HookEvent>": {"cmd": "/path/hook.sh", "matcher": "Write|Edit"}, ...}  (matcher optional)
-# Reads $CLAUDE_SETTINGS, adds/removes the mapped hooks, writes back.
-# Returns 1 if no merger (python3/jq) is available so caller can print manual steps.
+# Moments: what a pack can give a sound to, and the editor events each one needs.
+# Only the events of the moments the installed packs use are registered.
 # ---------------------------------------------------------------------------
-merge_claude() {
-    local mode="$1" map="$2"
-
-    if command -v python3 >/dev/null 2>&1; then
-        python3 - "$mode" "$CLAUDE_SETTINGS" "$map" <<'PYEOF'
-import json, sys, os
-mode, path, mapping = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
-try:
-    with open(path) as f:
-        data = json.load(f)
-except FileNotFoundError:
-    data = {}
-except Exception:
-    sys.exit(3)  # unparseable -> caller prints manual steps
-
-if not isinstance(data, dict):
-    sys.exit(3)
-
-hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
-
-def without_ours(entries, cmd):
-    """Drop our command only: an entry may also hold the user's own hooks; it goes away once empty."""
-    for e in entries:
-        if not isinstance(e, dict):
-            continue
-        old = e.get("hooks", [])
-        new = [h for h in old if not (isinstance(h, dict) and h.get("command") == cmd)]
-        if len(new) == len(old):
-            yield e
-        elif new:
-            yield {**e, "hooks": new}
-
-for event, spec in mapping.items():
-    cmd = spec["cmd"]
-    arr = list(without_ours(hooks.get(event, []), cmd))
-    if mode == "add":
-        entry = {"hooks": [{"type": "command", "command": cmd}]}
-        if spec.get("matcher"):
-            entry = {"matcher": spec["matcher"], **entry}
-        arr.append(entry)
-    if arr:
-        hooks[event] = arr
-    elif event in hooks:
-        del hooks[event]
-
-if hooks:
-    data["hooks"] = hooks
-elif "hooks" in data:
-    del data["hooks"]
-
-os.makedirs(os.path.dirname(path), exist_ok=True)
-with open(path, "w") as f:
-    json.dump(data, f, indent=2)
-    f.write("\n")
-PYEOF
-        return $?
-    elif command -v jq >/dev/null 2>&1; then
-        local out
-        out="$( { [ -f "$CLAUDE_SETTINGS" ] && cat "$CLAUDE_SETTINGS" || echo '{}'; } | jq --arg mode "$mode" --argjson map "$map" '
-          .hooks //= {} |
-          reduce ($map | to_entries[]) as $e (.;
-            .hooks[$e.key] = (
-              ((.hooks[$e.key] // []) | map(
-                 if any(.hooks[]?; .command == $e.value.cmd)   # drop our command only, keep hooks the user put beside it
-                 then .hooks |= map(select(.command != $e.value.cmd)) | select(.hooks | length > 0)
-                 else . end))
-              + (if $mode == "add"
-                 then [ (if $e.value.matcher then {matcher: $e.value.matcher} else {} end)
-                        + {hooks: [{type: "command", command: $e.value.cmd}]} ]
-                 else [] end)
-            ) |
-            if (.hooks[$e.key] | length) == 0 then del(.hooks[$e.key]) else . end
-          ) |
-          if (.hooks | length) == 0 then del(.hooks) else . end
-        ')" || return 3   # unparseable -> caller prints manual steps
-        mkdir -p "$(dirname "$CLAUDE_SETTINGS")"
-        printf '%s\n' "$out" > "$CLAUDE_SETTINGS"
-        return 0
-    fi
-    return 1  # no merger available
+MOMENTS="startup shutdown send done waiting subagent pr error message memory compact"
+# moment   editor  event [matcher]
+#   waiting   : no matcher on purpose. One that names ExitPlanMode makes Claude Code turn off the /plan sidebar.
+#   startup   : not on vscode (the extension plays it) nor cursor (the wrapper does). shutdown: wrapper and extension.
+#   message   : VS Code has no per-message event, so there it is every tool call. VS Code ignores matchers.
+#   StopFailure runs instead of Stop when an API error ends the answer.
+EVENTS='
+startup    claude  SessionStart
+send       claude  UserPromptSubmit
+send       cursor  beforeSubmitPrompt
+send       vscode  UserPromptSubmit
+done       claude  Stop
+done       claude  StopFailure
+done       cursor  stop
+done       vscode  Stop
+waiting    claude  PermissionRequest
+subagent   claude  PreToolUse Agent|Task|SendMessage
+subagent   cursor  subagentStart
+pr         claude  PostToolUse Bash|mcp__.*pull_request.*
+pr         cursor  afterShellExecution
+error      claude  PostToolUseFailure
+error      claude  StopFailure
+error      cursor  stop
+message    claude  MessageDisplay
+message    cursor  afterAgentResponse
+message    vscode  PostToolUse
+memory     claude  PostToolUse Write|Edit|MultiEdit
+memory     cursor  afterFileEdit
+compact    claude  PreCompact
+compact    cursor  preCompact
+compact    vscode  PreCompact
+'
+# events_for claude|cursor|vscode -> "Event[ matcher]" lines, each once, for the moments that have a sound
+events_for() {
+    local moment editor event matcher
+    printf '%s\n' "$EVENTS" | while read -r moment editor event matcher; do
+        if [ "$editor" = "$1" ] && [ -s "$CONFIG_DIR/moments/$moment" ]; then echo "$event${matcher:+ $matcher}"; fi
+    done | sort -u
 }
 
 # ---------------------------------------------------------------------------
-# hooks.json merge helper (Cursor) — preserves existing user hooks
-#   merge_cursor add|remove '<json map>'
-# Map: {"<hookName>": "/path/hook.sh", ...}
-# Reads $CURSOR_HOOKS_FILE, adds/removes the mapped hooks, writes back (deletes the file on remove if
-# nothing but our hooks was in it). Returns 1 if no merger (python3/jq) is available.
+# Hook files: make our hooks in an editor's JSON file exactly "$events", leave everything else as it is.
+#   sync_hooks claude|cursor <file> "<events_for lines>"      (no events: remove ours)
+# Ours = any command inside $HOOK_DIR (this version's or an older one's) or $LEGACY_SEND. Only our command is
+# dropped from an entry: the user may have put their own hooks beside it.
+# Returns non-zero if there is no python3/jq or the file is not valid JSON, so the caller can print manual steps.
 # ---------------------------------------------------------------------------
-merge_cursor() {
-    local mode="$1" map="$2"
+sync_hooks() {
+    local editor="$1" file="$2" events="$3"
+    [ -f "$file" ] || [ -n "$events" ] || return 0
 
     if command -v python3 >/dev/null 2>&1; then
-        python3 - "$mode" "$CURSOR_HOOKS_FILE" "$map" <<'PYEOF'
-import json, sys, os
-mode, path, mapping = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+        python3 - "$editor" "$file" "$events" "$PLAY" "$HOOK_DIR/" "$LEGACY_SEND" <<'PYEOF'
+import json, os, sys
+editor, path, events, play, hook_dir, legacy = sys.argv[1:]
 try:
     with open(path) as f:
         data = json.load(f)
@@ -180,74 +142,99 @@ except FileNotFoundError:
     data = {}
 except Exception:
     sys.exit(3)  # unparseable -> caller prints manual steps
-
 if not isinstance(data, dict):
     sys.exit(3)
+before = json.dumps(data)
 
 hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
 
-for event, cmd in mapping.items():
-    arr = [h for h in hooks.get(event, []) if not (isinstance(h, dict) and h.get("command") == cmd)]
-    if mode == "add":
-        arr.append({"command": cmd})
-    if arr:
-        hooks[event] = arr
-    elif event in hooks:
-        del hooks[event]
+def ours(h):
+    cmd = h.get("command") if isinstance(h, dict) else None
+    return isinstance(cmd, str) and (cmd.startswith(hook_dir) or cmd == legacy)
 
-if not hooks and set(data) <= {"version", "hooks"}:
-    if os.path.exists(path):
-        os.remove(path)
-    sys.exit(0)
+def without_ours(entries):
+    for e in entries:
+        if editor == "cursor":                      # entry = {"command": ...}
+            if not ours(e):
+                yield e
+            continue
+        inner = e.get("hooks") if isinstance(e, dict) else None    # entry = {"matcher"?, "hooks": [{"command"}]}
+        if not isinstance(inner, list) or not any(map(ours, inner)):
+            yield e
+        elif not all(map(ours, inner)):
+            yield {**e, "hooks": [h for h in inner if not ours(h)]}
 
-data.setdefault("version", 1)
-data["hooks"] = hooks
-os.makedirs(os.path.dirname(path), exist_ok=True)
-with open(path, "w") as f:
-    json.dump(data, f, indent=2)
-    f.write("\n")
+for event in list(hooks):
+    if isinstance(hooks[event], list) and hooks[event]:
+        hooks[event] = list(without_ours(hooks[event]))
+        if not hooks[event]:
+            del hooks[event]
+
+for line in events.splitlines():
+    event, _, matcher = line.partition(" ")
+    entry = {"command": play} if editor == "cursor" else {"hooks": [{"type": "command", "command": play}]}
+    if matcher:
+        entry = {"matcher": matcher, **entry}
+    hooks.setdefault(event, []).append(entry)
+
+if editor == "cursor":
+    if not hooks and set(data) <= {"version", "hooks"}:     # nothing but our hooks was in it
+        if os.path.exists(path):
+            os.remove(path)
+        sys.exit(0)
+    data.setdefault("version", 1)
+if hooks or editor == "cursor":
+    data["hooks"] = hooks
+else:
+    data.pop("hooks", None)
+
+if json.dumps(data) != before:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
 PYEOF
         return $?
     elif command -v jq >/dev/null 2>&1; then
         local out
-        out="$( { [ -f "$CURSOR_HOOKS_FILE" ] && cat "$CURSOR_HOOKS_FILE" || echo '{}'; } | jq --arg mode "$mode" --argjson map "$map" '
-          .version //= 1 | .hooks //= {} |
-          reduce ($map | to_entries[]) as $e (.;
-            .hooks[$e.key] = (
-              ((.hooks[$e.key] // []) | map(select(.command == $e.value | not)))
-              + (if $mode == "add" then [{command: $e.value}] else [] end)
-            ) |
-            if (.hooks[$e.key] | length) == 0 then del(.hooks[$e.key]) else . end
-          ) |
-          if (.hooks | length) == 0 and ((keys - ["version", "hooks"]) | length) == 0 then empty else . end
-        ')" || return 3   # unparseable -> caller prints manual steps
+        out="$( { [ -f "$file" ] && cat "$file" || echo '{}'; } | jq --arg editor "$editor" --arg events "$events" \
+                --arg play "$PLAY" --arg dir "$HOOK_DIR/" --arg legacy "$LEGACY_SEND" '
+          def ours: (.command? // "") | type == "string" and (startswith($dir) or . == $legacy);
+          def without_ours:
+            if $editor == "cursor" then map(select(ours | not))
+            else map(if any(.hooks[]?; ours) then .hooks |= map(select(ours | not)) | select(.hooks | length > 0) else . end)
+            end;
+          if type != "object" then error("not an object") else . end |
+          .hooks = ((.hooks // {}) | with_entries(
+            if (.value | type) == "array" and (.value | length) > 0
+            then .value |= without_ours | select(.value | length > 0) else . end)) |
+          reduce ($events | split("\n")[] | select(length > 0)) as $line (.;
+            ($line | split(" ")) as $w |
+            (if $editor == "cursor" then {command: $play} else {hooks: [{type: "command", command: $play}]} end) as $e |
+            .hooks[$w[0]] += [ (if $w[1] then {matcher: ($w[1:] | join(" "))} else {} end) + $e ]) |
+          if $editor == "cursor" then
+            (if .hooks == {} and ((keys - ["version", "hooks"]) | length) == 0 then empty else .version //= 1 end)
+          elif .hooks == {} then del(.hooks) else . end
+        ' 2>/dev/null)" || return 3   # unparseable -> caller prints manual steps
         if [ -z "$out" ]; then
-            rm -f "$CURSOR_HOOKS_FILE"   # nothing but our hooks was in it
+            rm -f "$file"   # nothing but our hooks was in it
         else
-            mkdir -p "$(dirname "$CURSOR_HOOKS_FILE")"
-            printf '%s\n' "$out" > "$CURSOR_HOOKS_FILE"
+            mkdir -p "$(dirname "$file")"
+            printf '%s\n' "$out" > "$file"
         fi
         return 0
     fi
     return 1  # no merger available
 }
 
-# Hook maps — Claude Code (settings.json): WC3 voices (theme) + Barony gnome (one script for 3 events).
-# The shutdown voice also means "your turn": Stop (answer finished) and PermissionRequest (Claude stopped on a
-# question, a plan to approve or a permission dialog; Stop does not fire there). No matcher on purpose: one that
-# names ExitPlanMode makes Claude Code turn off the /plan sidebar.
-BASE_MAP="{\"SessionStart\":{\"cmd\":\"$CLAUDE_HOOK_DIR/startup.sh\"},\"UserPromptSubmit\":{\"cmd\":\"$CLAUDE_HOOK_DIR/send.sh\"},\"Stop\":{\"cmd\":\"$CLAUDE_HOOK_DIR/shutdown.sh\"},\"PermissionRequest\":{\"cmd\":\"$CLAUDE_HOOK_DIR/shutdown.sh\"}}"
-GNOME_MAP="{\"MessageDisplay\":{\"cmd\":\"$CLAUDE_HOOK_DIR/gnome.sh\"},\"PostToolUse\":{\"cmd\":\"$CLAUDE_HOOK_DIR/gnome.sh\",\"matcher\":\"Write|Edit|MultiEdit\"},\"PreCompact\":{\"cmd\":\"$CLAUDE_HOOK_DIR/gnome.sh\"}}"
-# Hook maps — Cursor (hooks.json): send + agent finished, and the same gnome script on Cursor's equivalent events.
-# stop uses the very command Claude's Stop uses: Cursor also imports ~/.claude/settings.json and dedupes by command.
-CURSOR_BASE_MAP="{\"beforeSubmitPrompt\":\"$CURSOR_HOOKS_DIR/play-send-sound.sh\",\"stop\":\"$CLAUDE_HOOK_DIR/shutdown.sh\"}"
-CURSOR_GNOME_MAP="{\"afterAgentResponse\":\"$CLAUDE_HOOK_DIR/gnome.sh\",\"afterFileEdit\":\"$CLAUDE_HOOK_DIR/gnome.sh\",\"preCompact\":\"$CLAUDE_HOOK_DIR/gnome.sh\"}"
-# Hook maps — League pack (--lol): one script, picks the voice from the event.
-#   Claude Code: UserPromptSubmit + PreToolUse(Agent|Task|SendMessage) -> Rammus; PostToolUse(Bash / MCP PR tools) -> Yasuo when a PR
-#                was opened; PostToolUseFailure / StopFailure -> Singed
-#   Cursor     : beforeSubmitPrompt + subagentStart -> Rammus; afterShellExecution -> Yasuo (gh pr create); stop(status=error) -> Singed
-LOL_MAP="{\"UserPromptSubmit\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\"},\"PreToolUse\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"matcher\":\"Agent|Task|SendMessage\"},\"PostToolUse\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"matcher\":\"Bash|mcp__.*pull_request.*\"},\"PostToolUseFailure\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\"},\"StopFailure\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\"}}"
-CURSOR_LOL_MAP="{\"beforeSubmitPrompt\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"subagentStart\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"afterShellExecution\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"stop\":\"$CLAUDE_HOOK_DIR/lol.sh\"}"
+# manual_steps <file> "<events_for lines>": what to tell the user when sync_hooks could not do it
+manual_steps() {
+    local event matcher
+    echo "  Note: could not update $1 (needs python3 or jq, and a valid JSON file). Add these under \"hooks\":"
+    printf '%s\n' "$2" | while read -r event matcher; do
+        if [ -n "$event" ]; then echo "    $event${matcher:+ (matcher \"$matcher\")} -> $PLAY"; fi
+    done
+}
 
 # ---------------------------------------------------------------------------
 # Uninstall
@@ -262,28 +249,24 @@ if [ "$DO_UNINSTALL" = "1" ]; then
     rm -f "$HOME/Library/Sounds/cursor-startup.wav" \
           "$HOME/Library/Sounds/cursor-shutdown.wav" \
           "$HOME/Library/Sounds/cursor-send.wav" 2>/dev/null || true
-    # Cursor wrapper + hooks
-    rm -f "$BIN_DIR/cursor-with-sound"
-    rm -f "$CURSOR_HOOKS_DIR/play-send-sound.sh"
-    if [ -f "$CURSOR_HOOKS_FILE" ]; then
-        if merge_cursor remove "$CURSOR_BASE_MAP" && merge_cursor remove "$CURSOR_GNOME_MAP" && merge_cursor remove "$CURSOR_LOL_MAP"; then
-            echo "  Removed Cursor hooks from hooks.json"
+    # Hooks
+    LEFT_HOOKS=0
+    for e in cursor claude; do
+        [ "$e" = cursor ] && f="$CURSOR_HOOKS_FILE" || f="$CLAUDE_SETTINGS"
+        [ -f "$f" ] || continue
+        if sync_hooks "$e" "$f" ""; then
+            echo "  Removed our hooks from $f"
         else
-            echo "  Note: edit ~/.cursor/hooks.json to remove the wc3-sounds hooks (needs python3 or jq, and a valid JSON file)"
+            LEFT_HOOKS=1
+            echo "  Note: edit $f to remove the wc3-sounds hooks (needs python3 or jq, and a valid JSON file)"
         fi
-    fi
+    done
+    # Cursor wrapper
+    rm -f "$BIN_DIR/cursor-with-sound"
     if [ "$PLATFORM" = "linux" ]; then
         rm -f "$APPS_DIR/cursor.desktop"
     else
         rm -rf "$HOME/Applications/Cursor with Sound.app"
-    fi
-    # Claude Code hooks
-    if [ -f "$CLAUDE_SETTINGS" ]; then
-        if merge_claude remove "$BASE_MAP" && merge_claude remove "$GNOME_MAP" && merge_claude remove "$LOL_MAP"; then
-            echo "  Removed Claude Code hooks from settings.json"
-        else
-            echo "  Note: edit ~/.claude/settings.json to remove the wc3-sounds hooks (needs python3 or jq, and a valid JSON file)"
-        fi
     fi
     # VS Code extension + Copilot hook file
     if command -v code >/dev/null 2>&1; then
@@ -291,32 +274,48 @@ if [ "$DO_UNINSTALL" = "1" ]; then
     fi
     rm -f "$COPILOT_HOOKS_FILE"
     rmdir "$(dirname "$COPILOT_HOOKS_FILE")" 2>/dev/null || true
-    rm -rf "$CONFIG_DIR"
+    if [ "$LEFT_HOOKS" = "1" ]; then
+        # An editor still calls the hook scripts: keep them (silent without sounds) so its hooks don't fail
+        find "$CONFIG_DIR" -mindepth 1 -maxdepth 1 ! -name "$(basename "$HOOK_DIR")" -exec rm -rf {} + 2>/dev/null || true
+    else
+        rm -f "$LEGACY_SEND"
+        rm -rf "$CONFIG_DIR"
+    fi
     echo "Done!"
     exit 0
 fi
 
 # ---------------------------------------------------------------------------
-# Theme resolution
+# Which packs, which theme
 # ---------------------------------------------------------------------------
+if [ -z "$PACKS" ]; then
+    PACKS="$(cat "$CONFIG_DIR/packs" 2>/dev/null || true)"
+    [ -n "$PACKS" ] || PACKS="$DEFAULT_PACKS"
+fi
+if [ -n "$THEME" ] && ! has_word "$PACKS" "$THEME_PACK"; then PACKS="$THEME_PACK $PACKS"; fi
+WANTED=""
+for p in $PACKS; do
+    if [ "$NO_GNOME" = "1" ] && [ "$p" = "gnome" ]; then continue; fi
+    WANTED="${WANTED:+$WANTED }$p"
+done
+PACKS="$WANTED"
+[ -n "$PACKS" ] || die "No sound pack left to install."
+
+[ -n "$THEME" ] || THEME="$(cat "$CONFIG_DIR/theme" 2>/dev/null || true)"
 if [ -z "$THEME" ]; then
-    if [ -t 0 ]; then
+    THEME="human"
+    if [ -t 0 ] && has_word "$PACKS" "$THEME_PACK"; then
         echo "Choose a sound theme:"
         echo "  1) human (Peasant)"
         echo "  2) orc   (Peon)"
         printf "Theme [1]: "
         read -r choice
-        case "$choice" in
-            2|orc)  THEME="orc";;
-            *)      THEME="human";;
-        esac
-    else
-        THEME="human"
+        case "$choice" in 2|orc) THEME="orc";; esac
     fi
 fi
 case "$THEME" in
     human|orc) ;;
-    *) echo "Invalid theme '$THEME' (use human or orc)"; exit 1;;
+    *) die "Invalid theme '$THEME' (use human or orc)" ;;
 esac
 
 # ---------------------------------------------------------------------------
@@ -329,41 +328,185 @@ if [ -f "$CONFIG_DIR/version" ]; then
 fi
 
 echo "=== WC3 Editor Sounds v$VERSION ==="
-echo "$ACTION for $PLATFORM, theme: $THEME"
+echo "$ACTION for $PLATFORM, packs: $PACKS$(has_word "$PACKS" "$THEME_PACK" && echo " (theme: $THEME)")"
 echo ""
 
-mkdir -p "$SOUNDS_DIR" "$BIN_DIR" "$CONFIG_DIR" "$CURSOR_HOOKS_DIR" "$CLAUDE_HOOK_DIR"
+# --- 1. Download the packs into a staging folder: nothing is touched until every file is here ---
+echo "[1/5] Downloading sounds..."
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+mkdir -p "$STAGE/sounds" "$STAGE/moments"
+
+fetch() { curl -fsSL --connect-timeout 10 --max-time 60 "$1" -o "$2" 2>/dev/null; }
+
+# load_pack <name>: read sounds/<name>/pack.txt, download its clips, add them to the moments it names
+load_pack() {
+    local pack="$1" keys clips key clip title="$1" count=0
+    mkdir -p "$STAGE/sounds/$pack"
+    fetch "$REPO_URL/sounds/$pack/pack.txt" "$STAGE/pack.raw" \
+        || die "Unknown option or sound pack: --$pack (could not download sounds/$pack/pack.txt). Nothing was changed."
+    tr -d '\r' < "$STAGE/pack.raw" > "$STAGE/pack.txt"
+    set -f
+    while read -r keys clips || [ -n "$keys" ]; do
+        case "$keys" in
+            ''|'#'*) continue ;;
+            title)   title="$clips"; continue ;;
+        esac
+        for clip in $clips; do
+            clip="${clip//\{theme\}/$THEME}"
+            [[ "$clip" =~ ^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*\.wav$ ]] || die "sounds/$pack/pack.txt: bad file name '$clip'. Nothing was changed."
+            if [ ! -f "$STAGE/sounds/$pack/$clip" ]; then
+                mkdir -p "$(dirname "$STAGE/sounds/$pack/$clip")"
+                fetch "$REPO_URL/sounds/$pack/$clip" "$STAGE/sounds/$pack/$clip" \
+                    || die "Could not download sounds/$pack/$clip. Nothing was changed."
+                count=$((count + 1))
+            fi
+            for key in ${keys//,/ }; do
+                has_word "$MOMENTS" "$key" || die "sounds/$pack/pack.txt: unknown moment '$key'. Nothing was changed."
+                echo "$SOUNDS_DIR/$pack/$clip" >> "$STAGE/moments/$key"
+            done
+        done
+    done < "$STAGE/pack.txt"
+    set +f
+    echo "  --$pack: $title ($count clips)"
+}
+for p in $PACKS; do load_pack "$p"; done
+
+mkdir -p "$BIN_DIR" "$HOOK_DIR"
 [ "$PLATFORM" = "linux" ] && mkdir -p "$APPS_DIR" || mkdir -p "$HOME/Applications"
+rm -rf "$SOUNDS_DIR" "$CONFIG_DIR/moments"
+mkdir -p "$SOUNDS_DIR"
+cp -R "$STAGE/sounds/." "$SOUNDS_DIR/"
+cp -R "$STAGE/moments" "$CONFIG_DIR/moments"
 
-# --- 1. Download sounds for the chosen theme -------------------------------
-echo "[1/5] Downloading $THEME sounds..."
-for name in startup send shutdown; do
-    curl -sL "$REPO_URL/sounds/$THEME/$name.wav" -o "$SOUNDS_DIR/$name.wav"
-done
-rm -rf "$SOUNDS_DIR/gnome"
-if [ "$GNOME" = "1" ]; then
-    echo "      + Barony gnome ($GNOME_CLIPS clips)..."
-    mkdir -p "$SOUNDS_DIR/gnome"
-    for i in $(seq 1 "$GNOME_CLIPS"); do
-        curl -sL "$REPO_URL/sounds/gnome/gnome$i.wav" -o "$SOUNDS_DIR/gnome/gnome$i.wav"
-    done
-fi
-rm -rf "$SOUNDS_DIR/lol"
-if [ "$LOL" = "1" ]; then
-    echo "      + League pack (Rammus / Yasuo / Singed)..."
-    mkdir -p "$SOUNDS_DIR/lol"
-    for clip in rammus_ok yasuo_sorye_ge_ton singed_death; do
-        curl -sL "$REPO_URL/sounds/lol/$clip.wav" -o "$SOUNDS_DIR/lol/$clip.wav"
-    done
+# --- 2. The player every hook calls, and the Cursor wrapper (startup/shutdown) -------------------------
+echo "[2/5] Installing the player and the Cursor wrapper..."
+{
+    echo '#!/bin/bash'
+    printf 'CONFIG_DIR=%q\n' "$CONFIG_DIR"
+    cat << 'EOF'
+# wc3-sounds: the one hook script of Claude Code, Cursor and VS Code. Works out which moment this is, picks a random
+# clip among the installed packs that have one for it, and plays it. Moments and packs: RULES.md in the repo.
+#   play.sh < hook.json    called by an editor hook; returns at once
+#   play.sh <moment>       called by the Cursor wrapper; returns when the clip ends
+
+MOMENT="${1:-}"
+TURN_OVER=0   # 1 = it is the user's turn now
+
+if [ -z "$MOMENT" ]; then
+  INPUT="$(cat 2>/dev/null)"
+  has() { printf '%s' "$INPUT" | grep -qE "$1"; }
+  # A PR was opened: gh pr create ran and its OUTPUT has the PR's URL (the command itself may mention another PR)
+  pr_opened() { # pr_opened <name of the output field>
+    has 'gh pr create' || return 1
+    case "$INPUT" in *"\"$1\""*) ;; *) return 1 ;; esac
+    printf '%s' "${INPUT#*"\"$1\""}" | grep -qE 'github\.com/[^/" ]+/[^/" ]+/pull/[0-9]+'
+  }
+  EVENT="$(printf '%s' "$INPUT" | grep -oE '"hook_event_name": *"[A-Za-z]+"' | head -1 | grep -oE '[A-Za-z]+"$' | tr -d '"')"
+
+  # Every editor parses our stdout as JSON, except on MessageDisplay, where it replaces the text on screen.
+  # On PermissionRequest it could answer the dialog for the user.
+  case "$EVENT" in
+    MessageDisplay|PermissionRequest) ;;
+    beforeSubmitPrompt) echo '{"continue": true}' ;;
+    *) echo '{}' ;;
+  esac
+
+  # Claude Code and VS Code names are PascalCase, Cursor's are camelCase
+  case "$EVENT" in
+    SessionStart)                        MOMENT=startup ;;   # not Cursor's sessionStart: its wrapper plays startup
+    UserPromptSubmit|beforeSubmitPrompt) MOMENT=send ;;
+    Stop)                                MOMENT=done; TURN_OVER=1 ;;
+    stop)                                MOMENT=done; TURN_OVER=1; has '"status": *"error"' && MOMENT=error ;;
+    StopFailure)                         MOMENT=error; TURN_OVER=1 ;;
+    PermissionRequest)                   MOMENT=waiting; TURN_OVER=1 ;;   # a question, a plan to approve, a permission
+    PostToolUseFailure)                  MOMENT=error ;;
+    PreToolUse)                          has '"tool_name": *"(Agent|Task|SendMessage)"' && MOMENT=subagent ;;
+    subagentStart)                       MOMENT=subagent ;;
+    MessageDisplay)                      has '"final": *true' && MOMENT=message ;;   # fires per batch of lines: last one only
+    afterAgentResponse)                  MOMENT=message ;;
+    preCompact|PreCompact)               MOMENT=compact ;;
+    afterShellExecution)                 pr_opened output && MOMENT=pr ;;
+    afterFileEdit)                       # Cursor: rules / plans / agent instructions
+      has '"file_path": *"[^"]*(/\.cursor/rules/|/\.cursor/plans/|/\.cursorrules"|/AGENTS\.md"|/CLAUDE(\.local)?\.md")' && MOMENT=memory ;;
+    PostToolUse)
+      if has '"tool_name": *"Bash"'; then
+        pr_opened tool_response && MOMENT=pr
+      elif has '"tool_name": *"mcp__[^"]*create_pull_request"'; then
+        MOMENT=pr
+      elif has '"tool_name": *"([A-Z]|mcp__)'; then   # Claude Code: memory / plan / CLAUDE.md writes
+        has '"file_path": *"[^"]*(/\.claude/projects/[^"]*/memory/|/\.claude/plans/|/CLAUDE(\.local)?\.md")' && MOMENT=memory
+      elif has '"tool_name": *"'; then
+        MOMENT=message                                # VS Code: camelCase tool names
+      fi ;;
+  esac
 fi
 
-# --- 2. Cursor: wrapper (startup/shutdown) ---------------------------------
-echo "[2/5] Configuring Cursor wrapper..."
+clips() { [ -s "$CONFIG_DIR/moments/$1" ]; }
+[ "$MOMENT" = error ] && [ "$TURN_OVER" = 1 ] && ! clips error && MOMENT=done   # still the user's turn
+[ -n "$MOMENT" ] && clips "$MOMENT" || exit 0
+
+# once_per_3s <name>: false if it was true less than 3 s ago, or if another hook is asking right now. mkdir is the
+# lock (atomic everywhere; macOS has no flock).
+once_per_3s() {
+  local lock="$CONFIG_DIR/$1.lock" now last ok=1
+  [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null   # left by a killed hook
+  mkdir "$lock" 2>/dev/null || return 1
+  now=$(date +%s); last=$(cat "$CONFIG_DIR/$1.stamp" 2>/dev/null)
+  [ "$((now - ${last:-0}))" -ge 3 ] && { echo "$now" > "$CONFIG_DIR/$1.stamp"; ok=0; }
+  rmdir "$lock" 2>/dev/null
+  return $ok
+}
+
+# Two ranks, by moment and never by pack. Background sounds wait for silence; a voice stops whatever is playing.
+RANK=voice
+case "$MOMENT" in
+  message|memory|compact) RANK=background; once_per_3s background || exit 0 ;;
+  error|subagent|waiting) once_per_3s "$MOMENT" || exit 0 ;;   # these come in bursts
+esac
+NOW=$(date +%s)
+[ "$TURN_OVER" = 1 ] && echo "$NOW" > "$CONFIG_DIR/turn.end"
+
+SND="$(sed -n "$((RANDOM % $(wc -l < "$CONFIG_DIR/moments/$MOMENT") + 1))p" "$CONFIG_DIR/moments/$MOMENT")"
+TOKEN="$$.$RANDOM"
+play() { afplay "$SND" 2>/dev/null || paplay "$SND" 2>/dev/null || aplay "$SND" 2>/dev/null; }   # macOS, Linux
+pid_of() { cut -d' ' -f1 "$CONFIG_DIR/$1.pid" 2>/dev/null; }                                     # file: "<pid> <token>"
+running() { [ -n "$1" ] && ps -ww -o command= -p "$1" 2>/dev/null | grep -qF play.sh; }          # pids get reused
+stop() { local p; p="$(pid_of "$1")"; running "$p" && kill -- -"$p" 2>/dev/null; rm -f "$CONFIG_DIR/$1.pid"; }
+forget() { [ "$(cut -d' ' -f2 "$CONFIG_DIR/$1.pid" 2>/dev/null)" = "$TOKEN" ] && rm -f "$CONFIG_DIR/$1.pid"; }
+
+set -m   # each player gets its own process group, so stop() takes the audio player down with it
+if [ "$RANK" = voice ]; then
+  stop background; stop voice
+  ( play; forget voice ) >/dev/null 2>&1 </dev/null &
+  echo "$! $TOKEN" > "$CONFIG_DIR/voice.pid"
+  [ -n "${1:-}" ] && wait
+  exit 0
+fi
+
+PREV="$(pid_of background)"
+echo "$TOKEN" > "$CONFIG_DIR/background.token"
+(
+  sleep 0.3   # the turn's last message and its Stop hook fire together, in any order: let Stop speak up first
+  i=0
+  while [ $i -lt 40 ] && { running "$(pid_of voice)" || running "$PREV"; }; do sleep 0.1; i=$((i + 1)); done
+  [ "$(cat "$CONFIG_DIR/background.token" 2>/dev/null)" = "$TOKEN" ] || exit 0   # a newer one took over
+  # The turn ended with this message: the voice has the last word. Compared by time because the turn goes on after a
+  # question or a plan is answered, and background sounds must be back then.
+  end=$(cat "$CONFIG_DIR/turn.end" 2>/dev/null)
+  [ "$((NOW - ${end:-0}))" -le 1 ] && exit 0
+  play; forget background
+) >/dev/null 2>&1 </dev/null &
+echo "$! $TOKEN" > "$CONFIG_DIR/background.pid"
+exit 0
+EOF
+} > "$PLAY"
+chmod +x "$PLAY"
+
 if [ "$PLATFORM" = "linux" ]; then
     cat > "$BIN_DIR/cursor-with-sound" << EOF
 #!/bin/bash
-SOUNDS_DIR="$SOUNDS_DIR"
-paplay "\$SOUNDS_DIR/startup.wav" 2>/dev/null || aplay "\$SOUNDS_DIR/startup.wav" 2>/dev/null &
+"$PLAY" startup &
 CURSOR_BIN=""
 for path in /usr/share/cursor/cursor /usr/bin/cursor /opt/cursor/cursor /opt/Cursor/cursor \\
     "\$HOME/.local/bin/cursor" "\$HOME/Applications/cursor" "\$(which cursor 2>/dev/null)"; do
@@ -373,270 +516,97 @@ for path in /usr/share/cursor/cursor /usr/bin/cursor /opt/cursor/cursor /opt/Cur
 done
 [ -z "\$CURSOR_BIN" ] && { echo "Error: Cursor not found."; exit 1; }
 "\$CURSOR_BIN" "\$@"
-paplay "\$SOUNDS_DIR/shutdown.wav" 2>/dev/null || aplay "\$SOUNDS_DIR/shutdown.wav" 2>/dev/null
+"$PLAY" shutdown
 EOF
 else
     cat > "$BIN_DIR/cursor-with-sound" << EOF
 #!/bin/bash
-SOUNDS_DIR="$SOUNDS_DIR"
-afplay "\$SOUNDS_DIR/startup.wav" 2>/dev/null &
+"$PLAY" startup &
 CURSOR_BIN=""
 for path in "/Applications/Cursor.app/Contents/MacOS/Cursor" "\$HOME/Applications/Cursor.app/Contents/MacOS/Cursor"; do
     [ -x "\$path" ] && { CURSOR_BIN="\$path"; break; }
 done
 [ -z "\$CURSOR_BIN" ] && { echo "Error: Cursor not found."; exit 1; }
 "\$CURSOR_BIN" "\$@"
-afplay "\$SOUNDS_DIR/shutdown.wav" 2>/dev/null
+"$PLAY" shutdown
 EOF
 fi
 chmod +x "$BIN_DIR/cursor-with-sound"
 
-# --- 3. Cursor: hooks (send + agent finished + gnome) ----------------------
+# --- 3 + 4. Cursor and Claude Code hooks ---------------------------------------------------------------
+SYNCED=1
+# Same command in both files on purpose: Cursor also imports ~/.claude/settings.json and dedupes by command
 echo "[3/5] Configuring Cursor hooks..."
-cat > "$CURSOR_HOOKS_DIR/play-send-sound.sh" << EOF
-#!/bin/bash
-cat > /dev/null  # drain stdin (required by Cursor)
-SND="$SOUNDS_DIR/send.wav"
-# Only one voice at a time: WC3 voices outrank the gnome, so stop a gnome that is playing (or waiting its turn)
-G="\$(cut -d' ' -f1 "$CONFIG_DIR/gnome.pid" 2>/dev/null)"
-[ -n "\$G" ] && kill -0 "\$G" 2>/dev/null && kill -- -"\$G" 2>/dev/null; rm -f "$CONFIG_DIR/gnome.pid"
-$( [ "$PLATFORM" = "linux" ] && echo '( paplay "$SND" 2>/dev/null || aplay "$SND" 2>/dev/null ) >/dev/null 2>&1 </dev/null &' || echo '( afplay "$SND" 2>/dev/null ) >/dev/null 2>&1 </dev/null &' )
-echo \$! > "$CONFIG_DIR/wc3.pid"
-echo '{"continue": true}'
-EOF
-chmod +x "$CURSOR_HOOKS_DIR/play-send-sound.sh"
-
-if merge_cursor add "$CURSOR_BASE_MAP"; then
-    echo "  Cursor send + agent-finished hooks installed (beforeSubmitPrompt / stop)"
-    if [ "$GNOME" = "1" ]; then
-        merge_cursor add "$CURSOR_GNOME_MAP" && echo "  Barony gnome hooks installed (afterAgentResponse / afterFileEdit / preCompact)"
-    else
-        merge_cursor remove "$CURSOR_GNOME_MAP" && echo "  Barony gnome hooks removed (--no-gnome)"
-    fi
-    if [ "$LOL" = "1" ]; then
-        merge_cursor add "$CURSOR_LOL_MAP" && echo "  League hooks installed (beforeSubmitPrompt / subagentStart / afterShellExecution / stop)"
-    else
-        merge_cursor remove "$CURSOR_LOL_MAP"
-    fi
+EVENTS_NOW="$(events_for cursor)"
+if sync_hooks cursor "$CURSOR_HOOKS_FILE" "$EVENTS_NOW"; then
+    echo "  Cursor hooks installed:" $(echo "$EVENTS_NOW" | cut -d' ' -f1 | sort -u)
 else
-    echo "  Note: could not update ~/.cursor/hooks.json (needs python3 or jq, and a valid JSON file). Add these under \"hooks\":"
-    echo "    beforeSubmitPrompt -> $CURSOR_HOOKS_DIR/play-send-sound.sh"
-    echo "    stop -> $CLAUDE_HOOK_DIR/shutdown.sh"
-    if [ "$GNOME" = "1" ]; then
-        echo "    afterAgentResponse, afterFileEdit, preCompact -> $CLAUDE_HOOK_DIR/gnome.sh"
-    fi
+    SYNCED=0; manual_steps "$CURSOR_HOOKS_FILE" "$EVENTS_NOW"
 fi
-
-# --- 4. Claude Code: hook scripts + settings.json merge --------------------
 echo "[4/5] Configuring Claude Code hooks..."
-for evt in startup send shutdown; do
-    cat > "$CLAUDE_HOOK_DIR/$evt.sh" << EOF
-#!/bin/bash
-cat > /dev/null 2>&1 || true   # drain stdin
-$( [ "$evt" = shutdown ] && echo "date +%s > \"$CONFIG_DIR/turn.end\"   # the gnome reads it: the last message's squeak must not follow us" )
-SND="$SOUNDS_DIR/$evt.wav"
-# Only one voice at a time: WC3 voices outrank the gnome, so stop a gnome that is playing (or waiting its turn)
-G="\$(cut -d' ' -f1 "$CONFIG_DIR/gnome.pid" 2>/dev/null)"
-[ -n "\$G" ] && kill -0 "\$G" 2>/dev/null && kill -- -"\$G" 2>/dev/null; rm -f "$CONFIG_DIR/gnome.pid"
-$( [ "$PLATFORM" = "linux" ] && echo '( paplay "$SND" 2>/dev/null || aplay "$SND" 2>/dev/null ) >/dev/null 2>&1 </dev/null &' || echo '( afplay "$SND" 2>/dev/null ) >/dev/null 2>&1 </dev/null &' )
-echo \$! > "$CONFIG_DIR/wc3.pid"
-exit 0
-EOF
-    chmod +x "$CLAUDE_HOOK_DIR/$evt.sh"
-done
-
-# Barony gnome: ONE script for every editor, plays a random clip.
-#   Claude Code : MessageDisplay (final flush) / PostToolUse (memory, plan, CLAUDE.md) / PreCompact
-#   Cursor      : afterAgentResponse / afterFileEdit (rules, plans, AGENTS.md, CLAUDE.md) / preCompact
-#   VS Code     : Copilot agent hooks (~/.copilot/hooks/wc3-sounds.json) -> PostToolUse (every tool: no
-#                 per-message event there, and VS Code ignores matchers) / PreCompact
-if [ "$GNOME" = "1" ]; then
-    cat > "$CLAUDE_HOOK_DIR/gnome.sh" << EOF
-#!/bin/bash
-# wc3-sounds: Barony gnome — random squeak when the agent finishes a step, edits its instructions, or compacts
-INPUT="\$(cat 2>/dev/null)"
-GNOME_DIR="$SOUNDS_DIR/gnome"
-STAMP="$CONFIG_DIR/gnome.stamp"
-EVENT="\$(printf '%s' "\$INPUT" | grep -oE '"hook_event_name": *"[A-Za-z]+"' | head -1 | grep -oE '[A-Za-z]+"\$' | tr -d '"')"
-# Every editor parses our stdout as JSON — except Claude Code's MessageDisplay, where stdout replaces the text on screen
-[ "\$EVENT" = "MessageDisplay" ] || echo '{}'
-case "\$EVENT" in
-  MessageDisplay)
-    # Claude Code: fires per batch of streamed lines; only the last flush (final:true) counts -> one gnome per message
-    printf '%s' "\$INPUT" | grep -qE '"final": *true' || exit 0 ;;
-  PostToolUse)
-    if printf '%s' "\$INPUT" | grep -qE '"tool_name": *"(Write|Edit|MultiEdit|NotebookEdit|mcp__[^"]*)"'; then
-      # Claude Code (builtin file tools, or an MCP tool its Write|Edit matcher let through): only memory / plan / CLAUDE.md writes
-      printf '%s' "\$INPUT" | grep -qE '"file_path": *"[^"]*(/\\.claude/projects/[^"]*/memory/|/\\.claude/plans/|/CLAUDE(\\.local)?\\.md")' || exit 0
-    fi ;;  # otherwise VS Code (camelCase tool names, no per-message event): every tool call is a step
-  afterFileEdit)
-    # Cursor: only rules / plans / agent instructions
-    printf '%s' "\$INPUT" | grep -qE '"file_path": *"[^"]*(/\\.cursor/rules/|/\\.cursor/plans/|/\\.cursorrules"|/AGENTS\\.md"|/CLAUDE(\\.local)?\\.md")' || exit 0 ;;
-  afterAgentResponse|preCompact|PreCompact) ;;   # Cursor message done; compaction (all editors): always squeak
-  *) exit 0 ;;                                   # unknown event, empty or malformed input: stay quiet
-esac
-# cooldown: 3 s > longest clip (2 s), so two gnomes never overlap
-now=\$(date +%s); last=\$(cat "\$STAMP" 2>/dev/null || echo 0)
-[ "\$((now - last))" -lt 3 ] && exit 0
-echo "\$now" > "\$STAMP"
-SND="\$GNOME_DIR/gnome\$(( RANDOM % $GNOME_CLIPS + 1 )).wav"
-# Only one voice at a time. WC3 voices outrank us (they stop us, see startup/send/shutdown.sh); we wait
-# (max 4 s) for a WC3 voice or an earlier gnome to finish, and a newer gnome replaces one still waiting.
-TOKEN="\$now.\$RANDOM"; echo "\$TOKEN" > "$CONFIG_DIR/gnome.token"
-PREV="\$(cut -d' ' -f1 "$CONFIG_DIR/gnome.pid" 2>/dev/null)"
-set -m   # own process group, so a WC3 hook can stop us (player included) with kill -- -PID
-(
-  sleep 0.3   # the turn's last message and its Stop hook fire together, in any order: let Stop speak up first
-  i=0
-  while [ \$i -lt 40 ] && { kill -0 "\$(cat "$CONFIG_DIR/wc3.pid" 2>/dev/null)" 2>/dev/null || kill -0 "\$PREV" 2>/dev/null; }; do
-    sleep 0.1; i=\$((i + 1))
-  done
-  [ "\$(cat "$CONFIG_DIR/gnome.token" 2>/dev/null)" = "\$TOKEN" ] || exit 0   # a newer gnome took over
-  # The turn ended with this message: the shutdown voice has the last word. Compared by time because the turn goes
-  # on after a question or a plan is answered, and the gnome must be back then.
-  end=\$(cat "$CONFIG_DIR/turn.end" 2>/dev/null || echo 0)
-  [ "\$((now - \${end:-0}))" -le 1 ] && exit 0
-  $( [ "$PLATFORM" = "linux" ] && echo 'paplay "$SND" 2>/dev/null || aplay "$SND" 2>/dev/null' || echo 'afplay "$SND" 2>/dev/null' )
-  [ "\$(cut -d' ' -f2 "$CONFIG_DIR/gnome.pid" 2>/dev/null)" = "\$TOKEN" ] && rm -f "$CONFIG_DIR/gnome.pid"
-) >/dev/null 2>&1 </dev/null &
-echo "\$! \$TOKEN" > "$CONFIG_DIR/gnome.pid"
-exit 0
-EOF
-    chmod +x "$CLAUDE_HOOK_DIR/gnome.sh"
+EVENTS_NOW="$(events_for claude)"
+if sync_hooks claude "$CLAUDE_SETTINGS" "$EVENTS_NOW"; then
+    echo "  Claude Code hooks installed:" $(echo "$EVENTS_NOW" | cut -d' ' -f1 | sort -u)
 else
-    rm -f "$CLAUDE_HOOK_DIR/gnome.sh"
+    SYNCED=0; manual_steps "$CLAUDE_SETTINGS" "$EVENTS_NOW"
+fi
+# Scripts and state of older versions, once no editor calls them anymore
+if [ "$SYNCED" = "1" ]; then
+    find "$HOOK_DIR" -mindepth 1 -maxdepth 1 ! -name "$(basename "$PLAY")" -exec rm -f {} +
+    rm -f "$LEGACY_SEND" "$CONFIG_DIR"/wc3.pid "$CONFIG_DIR"/gnome.pid "$CONFIG_DIR"/gnome.stamp "$CONFIG_DIR"/gnome.token
 fi
 
-# League pack (--lol): ONE script for Claude Code and Cursor, picks the voice from the event.
-#   Rammus "OK"          : you send the agent a message, or the agent hands work to another agent (Agent/Task/SendMessage, subagentStart)
-#   Yasuo "Sorye ge ton" : a pull request was opened (gh pr create printed a /pull/N URL, or an MCP create-PR tool ran)
-#   Singed death         : something failed (Claude Code PostToolUseFailure / StopFailure, Cursor stop with status "error")
-if [ "$LOL" = "1" ]; then
-    cat > "$CLAUDE_HOOK_DIR/lol.sh" << EOF
-#!/bin/bash
-# wc3-sounds: League pack — Rammus on agent requests, Yasuo on PR opened, Singed on errors
-INPUT="\$(cat 2>/dev/null)"
-LOL_DIR="$SOUNDS_DIR/lol"
-has() { printf '%s' "\$INPUT" | grep -qE "\$1"; }
-EVENT="\$(printf '%s' "\$INPUT" | grep -oE '"hook_event_name": *"[A-Za-z]+"' | head -1 | grep -oE '[A-Za-z]+"\$' | tr -d '"')"
-# Claude Code and Cursor both parse our stdout as JSON; Cursor's beforeSubmitPrompt wants an explicit continue
-if [ "\$EVENT" = beforeSubmitPrompt ]; then echo '{"continue": true}'; else echo '{}'; fi
-PR_URL='github\\.com/[^/" ]+/[^/" ]+/pull/[0-9]+'
-CLIP=""
-case "\$EVENT" in
-  PreToolUse)
-    has '"tool_name": *"(Agent|Task|SendMessage)"' && CLIP=rammus_ok ;;
-  UserPromptSubmit|beforeSubmitPrompt|subagentStart|SubagentStart)
-    CLIP=rammus_ok ;;   # a message to the agent, or a subagent starting
-  PostToolUse)
-    if has '"tool_name": *"Bash"'; then
-      has 'gh pr create' && has "\$PR_URL" && CLIP=yasuo_sorye_ge_ton
-    elif has '"tool_name": *"mcp__[^"]*create_pull_request"'; then
-      CLIP=yasuo_sorye_ge_ton
-    fi ;;
-  afterShellExecution)
-    has 'gh pr create' && has "\$PR_URL" && CLIP=yasuo_sorye_ge_ton ;;
-  PostToolUseFailure|StopFailure)
-    CLIP=singed_death ;;
-  stop)
-    has '"status": *"error"' && CLIP=singed_death ;;
-esac
-[ -z "\$CLIP" ] && exit 0
-# Singed can fire on a burst of failing tools: at most one death per 3 s (the clip is ~2 s)
-if [ "\$CLIP" = singed_death ]; then
-  now=\$(date +%s); last=\$(cat "$CONFIG_DIR/lol.stamp" 2>/dev/null || echo 0)
-  [ "\$((now - last))" -lt 3 ] && exit 0
-  echo "\$now" > "$CONFIG_DIR/lol.stamp"
-fi
-SND="\$LOL_DIR/\$CLIP.wav"
-# Same rank as the WC3 voices: stop a gnome that is playing (or waiting its turn), and make later gnomes wait for us
-G="\$(cut -d' ' -f1 "$CONFIG_DIR/gnome.pid" 2>/dev/null)"
-[ -n "\$G" ] && kill -0 "\$G" 2>/dev/null && kill -- -"\$G" 2>/dev/null; rm -f "$CONFIG_DIR/gnome.pid"
-$( [ "$PLATFORM" = "linux" ] && echo '( paplay "$SND" 2>/dev/null || aplay "$SND" 2>/dev/null ) >/dev/null 2>&1 </dev/null &' || echo '( afplay "$SND" 2>/dev/null ) >/dev/null 2>&1 </dev/null &' )
-echo \$! > "$CONFIG_DIR/wc3.pid"
-exit 0
-EOF
-    chmod +x "$CLAUDE_HOOK_DIR/lol.sh"
-else
-    rm -f "$CLAUDE_HOOK_DIR/lol.sh"
-fi
-
-if merge_claude add "$BASE_MAP"; then
-    echo "  Claude Code hooks installed (SessionStart / UserPromptSubmit / Stop / PermissionRequest)"
-    if [ "$GNOME" = "1" ]; then
-        merge_claude add "$GNOME_MAP" && echo "  Barony gnome hooks installed (MessageDisplay / PostToolUse / PreCompact)"
-    else
-        merge_claude remove "$GNOME_MAP" && echo "  Barony gnome hooks removed (--no-gnome)"
-    fi
-    if [ "$LOL" = "1" ]; then
-        merge_claude add "$LOL_MAP" && echo "  League hooks installed (UserPromptSubmit / PreToolUse Agent / PostToolUse Bash / PostToolUseFailure / StopFailure)"
-    else
-        merge_claude remove "$LOL_MAP"
-    fi
-else
-    echo "  Note: could not update ~/.claude/settings.json (needs python3 or jq, and a valid JSON file). Add these under \"hooks\":"
-    echo "    SessionStart -> $CLAUDE_HOOK_DIR/startup.sh"
-    echo "    UserPromptSubmit -> $CLAUDE_HOOK_DIR/send.sh"
-    echo "    Stop, PermissionRequest -> $CLAUDE_HOOK_DIR/shutdown.sh"
-    if [ "$GNOME" = "1" ]; then
-        echo "    MessageDisplay, PostToolUse (matcher \"Write|Edit|MultiEdit\"), PreCompact -> $CLAUDE_HOOK_DIR/gnome.sh"
-    fi
-fi
-
-# --- 5. VS Code: Copilot agent hooks (send / "job's done" / gnome) + extension (startup/shutdown) ---
+# --- 5. VS Code: Copilot agent hooks + extension (startup/shutdown) -------------------------------------
 echo "[5/5] Configuring VS Code..."
 # VS Code reads Copilot-format hook files from ~/.copilot/hooks/*.json by default (Claude-format files only
-# behind chat.useClaudeHooks, which we don't touch). We own this file, so no merge is needed. No SessionStart:
-# the extension already plays the startup voice, and it would overlap the send voice on the first prompt.
-# VS Code ignores matchers, so PostToolUse -> gnome fires on every tool call (it has no per-message event).
-mkdir -p "$(dirname "$COPILOT_HOOKS_FILE")"
-{
-    echo '{'
-    echo '  "hooks": {'
-    echo "    \"UserPromptSubmit\": [{ \"type\": \"command\", \"command\": \"$CLAUDE_HOOK_DIR/send.sh\" }],"
-    if [ "$GNOME" = "1" ]; then
-        echo "    \"PostToolUse\": [{ \"type\": \"command\", \"command\": \"$CLAUDE_HOOK_DIR/gnome.sh\" }],"
-        echo "    \"PreCompact\": [{ \"type\": \"command\", \"command\": \"$CLAUDE_HOOK_DIR/gnome.sh\" }],"
-    fi
-    echo "    \"Stop\": [{ \"type\": \"command\", \"command\": \"$CLAUDE_HOOK_DIR/shutdown.sh\" }]"
-    echo '  }'
-    echo '}'
-} > "$COPILOT_HOOKS_FILE"
-echo "  Copilot agent hooks written to ~/.copilot/hooks/wc3-sounds.json (send, job's done$( [ "$GNOME" = "1" ] && echo ', gnome' ))"
-if command -v code >/dev/null 2>&1; then
-    VSIX_TMP="$(mktemp --suffix=.vsix 2>/dev/null || mktemp)"
-    if curl -fsSL "$REPO_URL/extension/wc3-sounds-$EXT_VERSION.vsix" -o "$VSIX_TMP" 2>/dev/null; then
-        code --install-extension "$VSIX_TMP" --force >/dev/null 2>&1 \
-            && echo "  VS Code extension installed." \
-            || echo "  Could not auto-install the VS Code extension; install the .vsix manually."
-        # set theme in VS Code user settings (best-effort)
-        VSCODE_SETTINGS="$HOME/.config/Code/User/settings.json"
-        [ "$PLATFORM" = "macos" ] && VSCODE_SETTINGS="$HOME/Library/Application Support/Code/User/settings.json"
-        if command -v python3 >/dev/null 2>&1 && [ -d "$(dirname "$VSCODE_SETTINGS")" ]; then
-            python3 - "$VSCODE_SETTINGS" "$THEME" <<'PYEOF' 2>/dev/null || true
-import json, sys, os
-path, theme = sys.argv[1], sys.argv[2]
-try:
-    data = json.load(open(path))
-    if not isinstance(data, dict): data = {}
-except Exception:
-    data = {}
-data["wc3Sounds.theme"] = theme
-os.makedirs(os.path.dirname(path), exist_ok=True)
-json.dump(data, open(path, "w"), indent=2)
-PYEOF
-        fi
-    else
-        echo "  VS Code extension .vsix not available yet (will be on the GitHub release)."
-    fi
-    rm -f "$VSIX_TMP"
+# behind chat.useClaudeHooks, which we don't touch). We own this file, so no merge is needed.
+EVENTS_NOW="$(events_for vscode)"
+if [ -n "$EVENTS_NOW" ]; then
+    mkdir -p "$(dirname "$COPILOT_HOOKS_FILE")"
+    {
+        printf '{\n  "hooks": {'
+        sep=""
+        for event in $EVENTS_NOW; do
+            printf '%s\n    "%s": [{ "type": "command", "command": "%s" }]' "$sep" "$event" "$PLAY"
+            sep=","
+        done
+        printf '\n  }\n}\n'
+    } > "$COPILOT_HOOKS_FILE"
+    echo "  Copilot agent hooks written to ~/.copilot/hooks/wc3-sounds.json:" $EVENTS_NOW
 else
+    rm -f "$COPILOT_HOOKS_FILE"
+fi
+if ! command -v code >/dev/null 2>&1; then
     echo "  VS Code ('code' CLI) not found; skipping. Install the .vsix manually if you use VS Code."
+elif ! has_word "$PACKS" "$THEME_PACK"; then
+    code --uninstall-extension johnholz.wc3-sounds >/dev/null 2>&1 || true   # it only has the wc3 voices
+elif fetch "$REPO_URL/extension/wc3-sounds-$EXT_VERSION.vsix" "$STAGE/wc3-sounds.vsix"; then
+    code --install-extension "$STAGE/wc3-sounds.vsix" --force >/dev/null 2>&1 \
+        && echo "  VS Code extension installed." \
+        || echo "  Could not auto-install the VS Code extension; install the .vsix manually."
+    # set theme in VS Code user settings (best-effort; a file we can't parse, e.g. with comments, is left alone)
+    VSCODE_SETTINGS="$HOME/.config/Code/User/settings.json"
+    [ "$PLATFORM" = "macos" ] && VSCODE_SETTINGS="$HOME/Library/Application Support/Code/User/settings.json"
+    if command -v python3 >/dev/null 2>&1 && [ -d "$(dirname "$VSCODE_SETTINGS")" ]; then
+        python3 - "$VSCODE_SETTINGS" "$THEME" <<'PYEOF' 2>/dev/null || echo "  Set \"wc3Sounds.theme\": \"$THEME\" in your VS Code settings (could not edit them safely)."
+import json, os, sys
+path, theme = sys.argv[1], sys.argv[2]
+data = json.load(open(path)) if os.path.exists(path) else {}
+if data.get("wc3Sounds.theme") != theme:
+    data["wc3Sounds.theme"] = theme
+    text = json.dumps(data, indent=2)
+    with open(path, "w") as f:
+        f.write(text)
+PYEOF
+    fi
+else
+    echo "  VS Code extension .vsix not available yet (will be on the GitHub release)."
 fi
 
 # Save state
 echo "$VERSION" > "$CONFIG_DIR/version"
 echo "$THEME"   > "$CONFIG_DIR/theme"
+echo "$PACKS"   > "$CONFIG_DIR/packs"
 
 # Platform desktop integration for Cursor wrapper
 if [ "$PLATFORM" = "linux" ]; then
@@ -684,39 +654,22 @@ else
 EOF
     cat > "$WRAPPER_APP/Contents/MacOS/launcher" << EOF
 #!/bin/bash
-SOUNDS_DIR="$SOUNDS_DIR"
-afplay "\$SOUNDS_DIR/startup.wav" 2>/dev/null &
+"$PLAY" startup &
 CURSOR_BIN=""
 for path in "/Applications/Cursor.app/Contents/MacOS/Cursor" "\$HOME/Applications/Cursor.app/Contents/MacOS/Cursor"; do
     [ -x "\$path" ] && { CURSOR_BIN="\$path"; break; }
 done
 [ -z "\$CURSOR_BIN" ] && { osascript -e 'display dialog "Cursor not found." buttons {"OK"} default button "OK" with icon stop'; exit 1; }
 "\$CURSOR_BIN" "\$@"
-afplay "\$SOUNDS_DIR/shutdown.wav" 2>/dev/null
+"$PLAY" shutdown
 EOF
     chmod +x "$WRAPPER_APP/Contents/MacOS/launcher"
     touch "$WRAPPER_APP"
 fi
 
 echo ""
-echo "Done! Theme '$THEME' configured for:"
-echo "  - Cursor      : startup, shutdown (wrapper) + send, agent finished (hooks)"
-if [ "$GNOME" = "1" ]; then
-    echo "                  + Barony gnome: each agent message, rules/plans/AGENTS.md edits, compact (random clip)"
-fi
-echo "  - Claude Code : startup, send, answer finished / waiting for you (hooks)"
-if [ "$LOL" = "1" ]; then
-    echo "  - League pack : Rammus \"OK\" on each message and agent request, Yasuo on PR opened, Singed on errors (Claude Code + Cursor)"
-fi
-if [ "$GNOME" = "1" ]; then
-    echo "                  + Barony gnome: progress text, memory, plan, CLAUDE.md, compact (random clip)"
-fi
-echo "  - VS Code     : startup, shutdown (extension, if 'code' present)"
-echo "                  + send, job's done$( [ "$GNOME" = "1" ] && echo ', gnome (every tool call, compact)' ) via Copilot agent hooks (Preview)"
-echo ""
-echo "Restart your editors to activate hooks."
+echo "Done! Packs installed: $PACKS. Restart your editors to activate the hooks."
 echo "Commands:"
+echo "  Choose packs: curl -fsSL $REPO_URL/install.sh | bash -s -- --wc3 --gnome     (one flag per pack)"
 echo "  Switch theme: curl -fsSL $REPO_URL/install.sh | bash -s -- --theme orc"
-echo "  League pack:  curl -fsSL $REPO_URL/install.sh | bash -s -- --lol"
-echo "  No gnome:     curl -fsSL $REPO_URL/install.sh | bash -s -- --no-gnome"
 echo "  Uninstall:    curl -fsSL $REPO_URL/install.sh | bash -s -- --uninstall"

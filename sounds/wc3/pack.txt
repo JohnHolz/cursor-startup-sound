@@ -1,0 +1,5 @@
+# --wc3: Warcraft III. {theme} is orc (Peon) or human (Peasant), picked with --theme.
+title                  Warcraft III
+startup                {theme}/startup.wav
+send                   {theme}/send.wav
+done,waiting,shutdown  {theme}/shutdown.wav

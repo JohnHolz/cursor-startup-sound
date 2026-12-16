@@ -7,7 +7,7 @@ param()
 
 $ErrorActionPreference = "Stop"
 
-$VERSION     = "2.3.0"
+$VERSION     = "2.4.0"
 $EXT_VERSION = "2.0.0"   # VS Code extension (.vsix) version; bumped separately when extension/ changes
 $REPO_URL    = if ($env:WC3_REPO_URL) { $env:WC3_REPO_URL } else { "https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main" }
 $GNOME_CLIPS = 8         # sounds/gnome/gnome1..N.wav (Barony idle + spot voices; death screams left out)
@@ -26,6 +26,7 @@ for ($i = 0; $i -lt $args.Count; $i++) {
         "--no-gnome"  { $GNOME = $false }
         default {
             if ($args[$i] -like "--theme=*") { $THEME = $args[$i].Split("=")[1] }
+            else { Write-Host "Ignoring $($args[$i]): choosing sound packs by flag is not available on Windows yet (installing wc3 + gnome)." -ForegroundColor Yellow }
         }
     }
 }
@@ -224,7 +225,7 @@ New-Item -ItemType Directory -Force -Path $SOUNDS_DIR, $CLAUDE_HOOK_DIR, $CURSOR
 # --- 1. Sounds -------------------------------------------------------------
 Write-Host "[1/5] Downloading $THEME sounds..."
 foreach ($name in @("startup", "send", "shutdown")) {
-    Invoke-WebRequest -Uri "$REPO_URL/sounds/$THEME/$name.wav" -OutFile "$SOUNDS_DIR\$name.wav"
+    Invoke-WebRequest -Uri "$REPO_URL/sounds/wc3/$THEME/$name.wav" -OutFile "$SOUNDS_DIR\$name.wav"
 }
 Remove-Item -Recurse -Force "$SOUNDS_DIR\gnome" -ErrorAction SilentlyContinue
 if ($GNOME) {

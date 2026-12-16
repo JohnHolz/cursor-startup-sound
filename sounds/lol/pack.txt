@@ -1,0 +1,5 @@
+# --lol: League of Legends. Rammus "OK", Yasuo "Sorye ge ton", Singed's death.
+title          League of Legends
+send,subagent  rammus_ok.wav
+pr             yasuo_sorye_ge_ton.wav
+error          singed_death.wav

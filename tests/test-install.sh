@@ -1,30 +1,36 @@
 #!/bin/bash
 # Hermetic test for install.sh: installs into a throwaway $HOME from the local checkout
 # (WC3_REPO_URL=file://...), with fake audio players that log what they were asked to play,
-# then feeds each editor's real hook JSON into the generated scripts.
+# then feeds each editor's real hook JSON into the generated script.
 #
-#   bash tests/test-install.sh
+#   bash tests/test-install.sh          merges JSON with python3
+#   bash tests/test-install.sh --jq     same, with python3 hidden so the jq path runs
 set -u
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
-export TMPDIR="$T"   # so a leaked mktemp file from the installer shows up here
+export TMPDIR="$T/tmp"   # so a leaked mktemp file from the installer shows up here
+mkdir -p "$TMPDIR"
 
 export HOME="$T/home"
 export WC3_REPO_URL="file://$REPO"
 export WC3_TEST_LOG="$T/played.log"
+unset WC3_THEME WC3_GNOME
 mkdir -p "$HOME" "$T/bin"
 
-# Fake players / editor CLIs, first in PATH
+# Fake players / editor CLI, first in PATH. A clip "lasts" $WC3_TEST_LEN seconds (default: none).
 for p in paplay aplay afplay; do
-    printf '#!/bin/bash\necho "$1" >> "$WC3_TEST_LOG"\n' > "$T/bin/$p"; chmod +x "$T/bin/$p"
+    printf '#!/bin/bash\necho "$1" >> "$WC3_TEST_LOG"\n[ -z "${WC3_TEST_LEN:-}" ] || { sleep "$WC3_TEST_LEN"; echo "end $1" >> "$WC3_TEST_LOG"; }\n' > "$T/bin/$p"
 done
-printf '#!/bin/bash\nexit 0\n' > "$T/bin/code"; chmod +x "$T/bin/code"
+printf '#!/bin/bash\necho "$*" >> "%s"\n' "$T/code.log" > "$T/bin/code"
+chmod +x "$T/bin"/*
 export PATH="$T/bin:$PATH"
 
 # --jq: hide python3 so the installer takes the jq merge path
+JQ_MODE=0
 if [ "${1:-}" = "--jq" ]; then
+    JQ_MODE=1
     mkdir -p "$T/sysbin"
     for d in /usr/local/bin /usr/bin /bin; do
         for f in "$d"/*; do
@@ -45,10 +51,25 @@ check() { # check <desc> <cmd...>
     local d="$1"; shift
     if "$@" >/dev/null 2>&1; then ok "$d"; else fail "$d"; fi
 }
+same() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1" "got '$2', want '$3'"; fi; }   # same <desc> <got> <want>
 
 CURSOR_HOOKS="$HOME/.cursor/hooks.json"
 CLAUDE_SETTINGS="$HOME/.claude/settings.json"
+COPILOT_HOOKS="$HOME/.copilot/hooks/wc3-sounds.json"
 CONFIG_DIR="$HOME/.config/wc3-sounds"
+SOUNDS="$HOME/.local/share/wc3-sounds"
+[ "$(uname -s)" = "Darwin" ] && SOUNDS="$HOME/Library/Application Support/wc3-sounds"
+PLAY_SH="$CONFIG_DIR/claude-hooks/play.sh"
+
+install() { bash "$REPO/install.sh" "$@" </dev/null >"$T/install.log" 2>&1; }
+must_install() { install "$@" || fail "install.sh $* exits 0" "$(tail -3 "$T/install.log")"; }
+jqh() { jq -r "$1" "$CURSOR_HOOKS"; }
+jqc() { jq -r "$1" "$CLAUDE_SETTINGS"; }
+packs() { (cd "$SOUNDS" && ls | sort | tr '\n' ' '); }
+# Our events in each file, as "Event[matcher]" words
+ours_claude() { jqc '[.hooks // {} | to_entries[] | .key as $k | .value[] | select(any(.hooks[]; .command | test("wc3-sounds"))) | $k + (if .matcher then "[" + .matcher + "]" else "" end)] | sort | join(" ")'; }
+ours_cursor() { jqh '[.hooks // {} | to_entries[] | .key as $k | .value[] | select(.command | test("wc3-sounds|play-send-sound")) | $k] | sort | join(" ")'; }
+ours_vscode() { jq -r '.hooks | keys | join(" ")' "$COPILOT_HOOKS"; }
 
 # Pre-existing user config that the installer must preserve
 mkdir -p "$HOME/.cursor" "$HOME/.claude"
@@ -59,253 +80,247 @@ cat > "$CLAUDE_SETTINGS" <<'EOF'
 { "model": "opus", "hooks": { "Notification": [ { "hooks": [ { "type": "command", "command": "/usr/local/bin/notify.sh" } ] } ] } }
 EOF
 
-echo "== install (twice, must be idempotent)"
-bash "$REPO/install.sh" --theme human </dev/null >"$T/install1.log" 2>&1 || { fail "install.sh exit 0" "$(tail -5 "$T/install1.log")"; }
-# the user adds a hook of their own inside the very entry we created (same "hooks" array as send.sh)
+echo "== packs follow RULES.md"
+LINT="$(bash "$REPO/tests/lint-packs.sh" 2>&1)" && ok "tests/lint-packs.sh finds no problem" || fail "tests/lint-packs.sh finds no problem" "$LINT"
+
+echo "== default install, twice (must be idempotent)"
+must_install --theme human
+# the user adds a hook of their own inside the very entry we created (same "hooks" array as our command)
 jq '(.hooks.UserPromptSubmit[0].hooks) += [{"type":"command","command":"/usr/local/bin/friday.sh","timeout":10}]' "$CLAUDE_SETTINGS" > "$T/s.json" && mv "$T/s.json" "$CLAUDE_SETTINGS"
-bash "$REPO/install.sh" --theme human </dev/null >"$T/install2.log" 2>&1 || { fail "install.sh re-run exit 0" "$(tail -5 "$T/install2.log")"; }
+must_install --theme human
+same "packs: wc3 + gnome"             "$(packs)" "gnome wc3 "
+same "Claude Code events"             "$(ours_claude)" "MessageDisplay PermissionRequest PostToolUse[Write|Edit|MultiEdit] PreCompact SessionStart Stop StopFailure UserPromptSubmit"
+same "Cursor events"                  "$(ours_cursor)" "afterAgentResponse afterFileEdit beforeSubmitPrompt preCompact stop"
+same "VS Code events (no SessionStart: the extension plays startup)" "$(ours_vscode)" "PostToolUse PreCompact Stop UserPromptSubmit"
+same "VS Code entries are type: command" "$(jq -r '[.hooks[][] | .type] | unique | join(",")' "$COPILOT_HOOKS")" "command"
+same "one script everywhere (Cursor imports Claude hooks and dedupes by command)" \
+    "$( { jqh '.hooks[][] | .command'; jqc '.hooks[][] | .hooks[].command'; jq -r '.hooks[][] | .command' "$COPILOT_HOOKS"; } | grep wc3-sounds | sort -u)" "$PLAY_SH"
+check "the script is executable"      test -x "$PLAY_SH"
+same "keeps the user's settings"      "$(jqc '.model')" "opus"
+same "keeps the user's Claude hook"   "$(jqc '.hooks.Notification[0].hooks[0].command')" "/usr/local/bin/notify.sh"
+same "keeps the user's Cursor hook"   "$(jqh '.hooks.beforeShellExecution[0].command')" "/usr/local/bin/audit.sh"
+same "keeps version: 1"               "$(jqh '.version')" "1"
+same "keeps a user hook that shares our entry" "$(jqc '[.hooks.UserPromptSubmit[].hooks[] | select(.command == "/usr/local/bin/friday.sh") | .timeout] | tostring')" "[10]"
+same "only the chosen theme is installed" "$(ls "$SOUNDS/wc3" | tr '\n' ' ')" "human "
+check "VS Code extension installed"   grep -q -- '--install-extension' "$T/code.log"
+check "no temp file left"             test -z "$(ls -A "$TMPDIR")"
 
-echo "== Cursor hooks.json"
-jqh() { jq -r "$1" "$CURSOR_HOOKS"; }
-check "keeps the user's own hook"        test "$(jqh '.hooks.beforeShellExecution[0].command')" = "/usr/local/bin/audit.sh"
-check "keeps version: 1"                 test "$(jqh '.version')" = "1"
-check "beforeSubmitPrompt -> send hook"  test "$(jqh '.hooks.beforeSubmitPrompt | length')" = "1"
-check "beforeSubmitPrompt not duplicated on re-run" test "$(jqh '[.hooks.beforeSubmitPrompt[].command] | map(select(endswith("play-send-sound.sh"))) | length')" = "1"
-for evt in afterAgentResponse afterFileEdit preCompact; do
-    check "$evt -> exactly one gnome hook" test "$(jqh "[.hooks.$evt[].command] | map(select(endswith(\"gnome.sh\"))) | length")" = "1"
-done
-GNOME_SH="$(jqh '.hooks.afterAgentResponse[0].command')"
-SEND_SH="$(jqh '.hooks.beforeSubmitPrompt[0].command')"
-check "gnome hook script exists and is executable" test -x "$GNOME_SH"
-check "stop -> exactly one shutdown hook (agent finished)" test "$(jqh '[.hooks.stop[]?.command] | map(select(endswith("/shutdown.sh"))) | length')" = "1"
-
-echo "== Claude Code settings.json (unchanged behaviour)"
-jqc() { jq -r "$1" "$CLAUDE_SETTINGS"; }
-check "keeps the user's own settings" test "$(jqc '.model')" = "opus"
-check "keeps the user's own hook"     test "$(jqc '.hooks.Notification[0].hooks[0].command')" = "/usr/local/bin/notify.sh"
-for evt in MessageDisplay PostToolUse PreCompact; do
-    check "$evt -> exactly one gnome hook" test "$(jqc "[.hooks.$evt[].hooks[].command] | map(select(endswith(\"gnome.sh\"))) | length")" = "1"
-done
-check "same gnome script shared by Cursor and Claude Code" test "$(jqc '.hooks.PreCompact[0].hooks[0].command')" = "$GNOME_SH"
-SHUTDOWN_SH="$(jqc '.hooks.Stop[0].hooks[0].command')"
-for evt in Stop PermissionRequest; do
-    check "$evt -> exactly one shutdown hook" test "$(jqc "[.hooks.$evt[]?.hooks[].command] | map(select(endswith(\"/shutdown.sh\"))) | length")" = "1"
-done
-check "PermissionRequest has no matcher (an ExitPlanMode matcher would turn off the /plan sidebar)" test "$(jqc '[.hooks.PermissionRequest[]? | has("matcher")] | tostring')" = "[false]"
-check "Cursor stop runs the same command as Claude's Stop (Cursor imports Claude hooks and dedupes by command)" test "$(jqh '.hooks.stop[0].command')" = "$SHUTDOWN_SH"
-check "keeps a user hook that shares our entry" test "$(jqc '[.hooks.UserPromptSubmit[].hooks[] | select(.command == "/usr/local/bin/friday.sh") | .timeout] | tostring')" = "[10]"
-check "send hook not duplicated next to it"    test "$(jqc '[.hooks.UserPromptSubmit[].hooks[].command] | map(select(endswith("/send.sh"))) | length')" = "1"
-
-echo "== VS Code: ~/.copilot/hooks/wc3-sounds.json (Copilot agent hooks read this dir by default)"
-COPILOT_HOOKS="$HOME/.copilot/hooks/wc3-sounds.json"
-jqv() { jq -r "$1" "$COPILOT_HOOKS" 2>/dev/null; }
-check "hook file exists and is valid JSON"  jq -e . "$COPILOT_HOOKS"
-check "UserPromptSubmit -> send hook"       test "$(jqv '.hooks.UserPromptSubmit[0].command')" = "$(jqc '[.hooks.UserPromptSubmit[].hooks[].command] | map(select(endswith("/send.sh")))[0]')"
-check "Stop -> shutdown hook"               test "$(jqv '.hooks.Stop[0].command')" = "$(jqc '.hooks.Stop[0].hooks[0].command')"
-check "PostToolUse -> gnome (every tool)"   test "$(jqv '.hooks.PostToolUse[0].command')" = "$GNOME_SH"
-check "PreCompact -> gnome"                 test "$(jqv '.hooks.PreCompact[0].command')" = "$GNOME_SH"
-check "entries are type: command"           test "$(jqv '[.hooks[][] | .type] | unique | join(",")')" = "command"
-check "no SessionStart (the extension already plays startup; it would overlap the send voice)" test "$(jqv '.hooks.SessionStart // "none"')" = "none"
-
-# --- gnome.sh behaviour ------------------------------------------------------
-# run_gnome <json>: fresh cooldown + log, run the hook, wait for the (async) player. Sets $OUT (stdout) and $PLAYED.
-run_gnome() {
-    rm -f "$CONFIG_DIR/gnome.stamp" "$CONFIG_DIR/gnome.pid" "$CONFIG_DIR/wc3.pid" "$WC3_TEST_LOG"
-    OUT="$(printf '%s' "$1" | bash "$GNOME_SH")"
+# --- play.sh behaviour -------------------------------------------------------
+# run <json>: forget cooldowns and players, call the hook, wait for the (async) player.
+# Sets $OUT (stdout) and $PLAYED (clips played, relative to the sounds folder).
+reset() { rm -f "$CONFIG_DIR"/*.stamp "$CONFIG_DIR"/*.pid "$CONFIG_DIR"/*.token "$CONFIG_DIR/turn.end" "$WC3_TEST_LOG"; }
+played() { sed "s#$SOUNDS/##" "$WC3_TEST_LOG" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+run() {
+    reset
+    OUT="$(printf '%s' "$1" | bash "$PLAY_SH")"
     local i=0
-    while [ $i -lt 20 ] && [ ! -s "$WC3_TEST_LOG" ]; do sleep 0.1; i=$((i + 1)); done
-    PLAYED="$(cat "$WC3_TEST_LOG" 2>/dev/null || true)"
+    while [ $i -lt "${2:-30}" ] && [ ! -s "$WC3_TEST_LOG" ]; do sleep 0.1; i=$((i + 1)); done
+    PLAYED="$(played)"
 }
-plays()  { run_gnome "$2"; if [[ "$PLAYED" == *"/gnome/gnome"?".wav" ]]; then ok "$1"; else fail "$1" "played: '$PLAYED'"; fi; }
-silent() { run_gnome "$2"; if [ -z "$PLAYED" ]; then ok "$1"; else fail "$1" "played: '$PLAYED'"; fi; }
+plays()  { run "$3"; if [[ "$PLAYED" =~ ^($2)$ ]]; then ok "$1"; else fail "$1" "played: '$PLAYED', want $2"; fi; }   # plays <desc> <clip regex> <json>
+silent() { run "$2" 8; same "$1" "$PLAYED" ""; }
+stdout() { same "  ... and answers '$1' on stdout" "$OUT" "$1"; }
+GNOME='gnome/gnome[1-8]\.wav'
 
-echo "== gnome.sh: Cursor"
-plays  "afterAgentResponse plays"                '{"conversation_id":"c","generation_id":"g","hook_event_name":"afterAgentResponse","cursor_version":"3.9.16","workspace_roots":["/w"],"text":"done"}'
-check  "afterAgentResponse answers {} on stdout"  test "$OUT" = "{}"
-plays  "afterFileEdit on .cursor/rules plays"     '{"hook_event_name":"afterFileEdit","file_path":"/w/.cursor/rules/style.mdc","edits":[{"old_string":"a","new_string":"b"}]}'
-plays  "afterFileEdit on .cursor/plans plays"     '{"hook_event_name":"afterFileEdit","file_path":"/w/.cursor/plans/feature.plan.md","edits":[]}'
-plays  "afterFileEdit on AGENTS.md plays"         '{"hook_event_name":"afterFileEdit","file_path":"/w/AGENTS.md","edits":[]}'
-plays  "afterFileEdit on .cursorrules plays"      '{"hook_event_name":"afterFileEdit","file_path":"/w/.cursorrules","edits":[]}'
+echo "== wc3: startup, send, your turn"
+plays  "Claude SessionStart"               wc3/human/startup.wav  '{"session_id":"s","hook_event_name":"SessionStart","source":"startup"}'
+silent "Cursor sessionStart is silent (the wrapper plays startup)" '{"hook_event_name":"sessionStart","session_id":"s"}'
+plays  "Claude / VS Code UserPromptSubmit" wc3/human/send.wav     '{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":"hi"}'
+plays  "Cursor beforeSubmitPrompt"         wc3/human/send.wav     '{"hook_event_name":"beforeSubmitPrompt","prompt":"hi"}'
+stdout '{"continue": true}'
+plays  "Claude / VS Code Stop"             wc3/human/shutdown.wav '{"session_id":"s","hook_event_name":"Stop","stop_hook_active":false}'
+plays  "Cursor stop"                       wc3/human/shutdown.wav '{"hook_event_name":"stop","status":"completed","loop_count":0}'
+for tool in AskUserQuestion ExitPlanMode Bash; do
+    plays "Claude PermissionRequest ($tool)" wc3/human/shutdown.wav "{\"session_id\":\"s\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"$tool\",\"tool_input\":{}}"
+    stdout ''   # anything here could answer the dialog
+done
+plays  "an API error that ends the answer still says it is your turn (no pack has 'error')" wc3/human/shutdown.wav '{"hook_event_name":"StopFailure","error":"rate_limit"}'
+silent "a failing tool is silent (no pack has 'error')" '{"hook_event_name":"PostToolUseFailure","tool_name":"Bash","error":"exit 1"}'
+run '' 5; reset; bash "$PLAY_SH" shutdown
+same   "the Cursor wrapper's call returns after the clip was played" "$(played)" "wc3/human/shutdown.wav"
+
+echo "== gnome: Cursor"
+plays  "afterAgentResponse"                  "$GNOME" '{"conversation_id":"c","generation_id":"g","hook_event_name":"afterAgentResponse","cursor_version":"3.9.16","workspace_roots":["/w"],"text":"done"}'
+stdout '{}'
+plays  "afterFileEdit on .cursor/rules"      "$GNOME" '{"hook_event_name":"afterFileEdit","file_path":"/w/.cursor/rules/style.mdc","edits":[{"old_string":"a","new_string":"b"}]}'
+plays  "afterFileEdit on .cursor/plans"      "$GNOME" '{"hook_event_name":"afterFileEdit","file_path":"/w/.cursor/plans/feature.plan.md","edits":[]}'
+plays  "afterFileEdit on AGENTS.md"          "$GNOME" '{"hook_event_name":"afterFileEdit","file_path":"/w/AGENTS.md","edits":[]}'
+plays  "afterFileEdit on .cursorrules"       "$GNOME" '{"hook_event_name":"afterFileEdit","file_path":"/w/.cursorrules","edits":[]}'
 silent "afterFileEdit on ordinary source is silent" '{"hook_event_name":"afterFileEdit","file_path":"/w/src/app.js","edits":[]}'
-plays  "preCompact plays"                         '{"hook_event_name":"preCompact","trigger":"auto","context_usage_percent":91}'
+plays  "preCompact"                          "$GNOME" '{"hook_event_name":"preCompact","trigger":"auto","context_usage_percent":91}'
 
-echo "== gnome.sh: VS Code (Copilot agent hooks from ~/.copilot/hooks/wc3-sounds.json)"
-plays  "PostToolUse on any tool plays (no per-message event there)" '{"timestamp":"2026-09-14T13:00:00Z","cwd":"/w","hook_event_name":"PostToolUse","tool_name":"editFiles","tool_input":{"filePath":"/w/src/app.js"},"tool_response":{}}'
-check  "PostToolUse answers {} on stdout"          test "$OUT" = "{}"
-plays  "PostToolUse on a non-file tool plays"      '{"timestamp":"2026-09-14T13:00:00Z","hook_event_name":"PostToolUse","tool_name":"runInTerminal","tool_input":{"command":"ls"}}'
-plays  "PreCompact plays"                          '{"timestamp":"2026-09-14T13:00:00Z","hook_event_name":"PreCompact"}'
+echo "== gnome: VS Code"
+plays  "PostToolUse on any tool (no per-message event there)" "$GNOME" '{"timestamp":"2026-09-14T13:00:00Z","cwd":"/w","hook_event_name":"PostToolUse","tool_name":"editFiles","tool_input":{"filePath":"/w/src/app.js"},"tool_response":{}}'
+stdout '{}'
+plays  "PostToolUse on a non-file tool"      "$GNOME" '{"timestamp":"2026-09-14T13:00:00Z","hook_event_name":"PostToolUse","tool_name":"runInTerminal","tool_input":{"command":"ls"}}'
+plays  "PreCompact"                          "$GNOME" '{"timestamp":"2026-09-14T13:00:00Z","hook_event_name":"PreCompact"}'
 
-echo "== gnome.sh: Claude Code (unchanged)"
-silent "PostToolUse on ordinary source is silent"  '{"session_id":"s","transcript_path":"/t","cwd":"/w","hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"/w/src/app.js"}}'
-plays  "PostToolUse on a memory file plays"        '{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{"file_path":"/h/.claude/projects/-w/memory/x.md","content":"y"}}'
-plays  "PostToolUse on CLAUDE.md plays"            '{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"/w/CLAUDE.md"}}'
-plays  "MessageDisplay final:true plays"           '{"session_id":"s","hook_event_name":"MessageDisplay","turn_id":"t","message_id":"m","index":3,"final":true,"delta":"hi"}'
-check  "MessageDisplay prints NOTHING (stdout would replace the text on screen)" test -z "$OUT"
-silent "MessageDisplay final:false is silent"      '{"session_id":"s","hook_event_name":"MessageDisplay","turn_id":"t","message_id":"m","index":0,"final":false,"delta":"hi"}'
-plays  "PreCompact plays"                          '{"session_id":"s","hook_event_name":"PreCompact","trigger":"auto"}'
+echo "== gnome: Claude Code"
+LAST_MSG='{"session_id":"s","hook_event_name":"MessageDisplay","turn_id":"t","message_id":"m","index":3,"final":true,"delta":"bye"}'
+silent "PostToolUse on ordinary source is silent" '{"session_id":"s","transcript_path":"/t","cwd":"/w","hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"/w/src/app.js"}}'
+plays  "PostToolUse on a memory file"        "$GNOME" '{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{"file_path":"/h/.claude/projects/-w/memory/x.md","content":"y"}}'
+plays  "PostToolUse on a plan"               "$GNOME" '{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{"file_path":"/h/.claude/plans/x.md","content":"y"}}'
+plays  "PostToolUse on CLAUDE.md"            "$GNOME" '{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"/w/CLAUDE.md"}}'
+silent "a Claude tool whose name only contains Write is silent" '{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"TodoWrite","tool_input":{"todos":[]}}'
+plays  "MessageDisplay final:true"           "$GNOME" "$LAST_MSG"
+stdout ''   # it would replace the text on screen
+silent "MessageDisplay final:false is silent" '{"session_id":"s","hook_event_name":"MessageDisplay","turn_id":"t","message_id":"m","index":0,"final":false,"delta":"hi"}'
+plays  "PreCompact"                          "$GNOME" '{"session_id":"s","hook_event_name":"PreCompact","trigger":"auto"}'
+silent "MCP tool (name contains Edit) on an ordinary file is silent" '{"session_id":"s","transcript_path":"/t","hook_event_name":"PostToolUse","tool_name":"mcp__notion__EditPage","tool_input":{"file_path":"/w/src/app.js"}}'
+plays  "MCP tool on a memory file"           "$GNOME" '{"session_id":"s","transcript_path":"/t","hook_event_name":"PostToolUse","tool_name":"mcp__fs__WriteFile","tool_input":{"file_path":"/h/.claude/projects/-w/memory/x.md"}}'
 
-echo "== gnome.sh: only known events play"
-silent "unregistered event (Stop) is silent"       '{"session_id":"s","hook_event_name":"Stop","stop_hook_active":false}'
-silent "empty stdin is silent"                     ''
-silent "garbage stdin is silent"                   '{"foo":"bar"}'
-silent "Claude Code MCP tool (name contains Edit) on an ordinary file is silent" '{"session_id":"s","transcript_path":"/t","hook_event_name":"PostToolUse","tool_name":"mcp__notion__EditPage","tool_input":{"file_path":"/w/src/app.js"}}'
-plays  "Claude Code MCP tool on a memory file plays" '{"session_id":"s","transcript_path":"/t","hook_event_name":"PostToolUse","tool_name":"mcp__fs__WriteFile","tool_input":{"file_path":"/h/.claude/projects/-w/memory/x.md"}}'
+echo "== unknown input is silent, indented JSON works"
+silent "unknown event"                       '{"session_id":"s","hook_event_name":"TeammateIdle"}'
+silent "empty stdin"                         ''
+silent "garbage stdin"                       '{"foo":"bar"}'
+plays  "pretty-printed Cursor afterFileEdit" "$GNOME" "$(printf '{\n  "hook_event_name": "afterFileEdit",\n  "file_path": "/w/.cursor/rules/a.mdc",\n  "edits": []\n}')"
+plays  "pretty-printed VS Code PostToolUse"  "$GNOME" "$(printf '{\n  "timestamp": "2026-09-14T13:00:00Z",\n  "hook_event_name": "PostToolUse",\n  "tool_name": "editFiles",\n  "tool_input": {\n    "filePath": "/w/src/app.js"\n  }\n}')"
+silent "pretty-printed Claude PostToolUse on an ordinary file" "$(printf '{\n  "session_id": "s",\n  "hook_event_name": "PostToolUse",\n  "tool_name": "Edit",\n  "tool_input": {\n    "file_path": "/w/src/app.js"\n  }\n}')"
 
-echo "== gnome.sh: pretty-printed JSON (Cursor / VS Code may indent)"
-plays  "pretty-printed Cursor afterFileEdit plays"  "$(printf '{\n  "hook_event_name": "afterFileEdit",\n  "file_path": "/w/.cursor/rules/a.mdc",\n  "edits": []\n}')"
-plays  "pretty-printed VS Code PostToolUse plays"   "$(printf '{\n  "timestamp": "2026-09-14T13:00:00Z",\n  "hook_event_name": "PostToolUse",\n  "tool_name": "editFiles",\n  "tool_input": {\n    "filePath": "/w/src/app.js"\n  }\n}')"
-silent "pretty-printed Claude Code PostToolUse on an ordinary file is silent" "$(printf '{\n  "session_id": "s",\n  "hook_event_name": "PostToolUse",\n  "tool_name": "Edit",\n  "tool_input": {\n    "file_path": "/w/src/app.js"\n  }\n}')"
+echo "== one sound at a time"
+hook() { printf '%s' "$1" | bash "$PLAY_SH" >/dev/null; }
+STOP='{"hook_event_name":"Stop"}'; SEND='{"hook_event_name":"UserPromptSubmit","prompt":"hi"}'
+reset; hook "$LAST_MSG"; hook "$LAST_MSG"; sleep 1
+same  "two messages within 3 s -> one gnome" "$(played | wc -w | tr -d ' ')" "1"
+reset; hook "$STOP"; hook "$LAST_MSG"; sleep 1.2
+same  "Stop, then the last message's gnome -> only the voice" "$(played)" "wc3/human/shutdown.wav"
+reset; hook "$LAST_MSG"; hook "$STOP"; sleep 1.2
+same  "last message's gnome, then Stop -> only the voice"     "$(played)" "wc3/human/shutdown.wav"
+reset; echo "$(( $(date +%s) - 5 ))" > "$CONFIG_DIR/turn.end"; hook "$LAST_MSG"; sleep 1
+if [[ "$(played)" =~ ^$GNOME$ ]]; then ok "the gnome is back once the turn goes on (question answered 5 s ago)"; else fail "the gnome is back once the turn goes on" "$(played)"; fi
+export WC3_TEST_LEN=1
+reset; hook "$SEND"; sleep 0.2; hook "$LAST_MSG"; sleep 2.6
+if [[ "$(played)" =~ ^wc3/human/send.wav\ end\ wc3/human/send.wav\ $GNOME\ end\ $GNOME$ ]]; then ok "the gnome waits for a voice to finish"; else fail "the gnome waits for a voice to finish" "$(played)"; fi
+reset; hook "$LAST_MSG"; sleep 0.6; hook "$SEND"; sleep 1.4
+if [[ "$(played)" =~ ^$GNOME\ wc3/human/send.wav\ end\ wc3/human/send.wav$ ]]; then ok "a voice cuts a gnome that is playing"; else fail "a voice cuts a gnome that is playing" "$(played)"; fi
+reset; hook "$SEND"; sleep 0.3; hook "$STOP"; sleep 1.4
+same  "a new voice cuts the previous one" "$(played)" "wc3/human/send.wav wc3/human/shutdown.wav end wc3/human/shutdown.wav"
+reset; sleep 30 & BYSTANDER=$!; echo "$BYSTANDER x" > "$CONFIG_DIR/voice.pid"; hook "$SEND"; sleep 0.3
+check "a stale pid that now belongs to another program is left alone" kill -0 "$BYSTANDER"
+kill "$BYSTANDER"; wait "$BYSTANDER" 2>/dev/null
+unset WC3_TEST_LEN; sleep 1   # let that last clip end
 
-echo "== gnome.sh: cooldown"
-run_gnome '{"hook_event_name":"afterAgentResponse","text":"1"}'
-printf '%s' '{"hook_event_name":"afterAgentResponse","text":"2"}' | bash "$GNOME_SH" >/dev/null
-sleep 0.5
-check "two responses within 3 s -> one clip" test "$(cat "$WC3_TEST_LOG" 2>/dev/null | wc -l)" = "1"
+echo "== --wc3 --lol --gnome --theme orc"
+must_install --wc3 --lol --gnome --theme orc
+same  "packs"         "$(packs)" "gnome lol wc3 "
+same  "Claude events" "$(ours_claude)" "MessageDisplay PermissionRequest PostToolUseFailure PostToolUse[Bash|mcp__.*pull_request.*] PostToolUse[Write|Edit|MultiEdit] PreCompact PreToolUse[Agent|Task|SendMessage] SessionStart Stop StopFailure UserPromptSubmit"
+same  "Cursor events" "$(ours_cursor)" "afterAgentResponse afterFileEdit afterShellExecution beforeSubmitPrompt preCompact stop subagentStart"
+same  "send: one clip of each pack to pick from, never both at once" "$(sed "s#$SOUNDS/##" "$CONFIG_DIR/moments/send" | sort | tr '\n' ' ')" "lol/rammus_ok.wav wc3/orc/send.wav "
+plays "send plays one of them" 'lol/rammus_ok.wav|wc3/orc/send.wav' "$SEND"
+plays "done is still the Peon" wc3/orc/shutdown.wav "$STOP"
 
-echo "== Cursor send hook: WC3 voice outranks a waiting gnome"
-rm -f "$WC3_TEST_LOG" "$CONFIG_DIR/wc3.pid"
-# a sleeper in its own process group, like the real gnome (set -m); portable (no setsid on macOS)
-FAKE_GNOME=$(bash -c 'set -m; sleep 30 </dev/null >/dev/null 2>&1 & echo $!')
-echo "$FAKE_GNOME tok" > "$CONFIG_DIR/gnome.pid"
-printf '%s' '{"hook_event_name":"beforeSubmitPrompt","prompt":"hi"}' | bash "$SEND_SH" > "$T/send.out"
-sleep 0.3
-check "send hook stops the gnome"           bash -c "! kill -0 $FAKE_GNOME 2>/dev/null"
-check "send hook records its pid for the gnome to wait on" test -s "$CONFIG_DIR/wc3.pid"
-check "send hook still answers continue:true" grep -q '"continue": *true' "$T/send.out"
-check "send hook plays send.wav"            grep -q 'send.wav' "$WC3_TEST_LOG"
-kill "$FAKE_GNOME" 2>/dev/null
+echo "== lol"
+PR_RESP='"tool_response":{"stdout":"https://github.com/acme/app/pull/42\n"}'
+plays  "Claude: Agent tool -> Rammus"          lol/rammus_ok.wav '{"hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"prompt":"x"}}'
+stdout '{}'
+plays  "Claude: SendMessage -> Rammus"         lol/rammus_ok.wav '{"hook_event_name":"PreToolUse","tool_name":"SendMessage","tool_input":{}}'
+silent "Claude: other PreToolUse is silent"                      '{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}'
+plays  "Cursor: subagentStart -> Rammus"       lol/rammus_ok.wav '{"hook_event_name":"subagentStart"}'
+plays  "Claude: gh pr create printed the PR URL -> Yasuo" lol/yasuo_sorye_ge_ton.wav "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr create --fill\"},$PR_RESP}"
+silent "Claude: gh pr view (no create) is silent"                "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr view 42\"},$PR_RESP}"
+silent "Claude: gh pr create without a URL is silent"            '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"gh pr create"},"tool_response":{"stdout":"aborted"}}'
+silent "Claude: a PR URL in the command, not in the output, is silent" '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"gh pr create -b \"after https://github.com/acme/app/pull/3\""},"tool_response":{"stdout":"aborted"}}'
+plays  "Claude: MCP create_pull_request -> Yasuo" lol/yasuo_sorye_ge_ton.wav '{"hook_event_name":"PostToolUse","tool_name":"mcp__github__create_pull_request","tool_input":{}}'
+plays  "Cursor: afterShellExecution gh pr create -> Yasuo" lol/yasuo_sorye_ge_ton.wav '{"hook_event_name":"afterShellExecution","command":"gh pr create -t x -b y","output":"https://github.com/acme/app/pull/7"}'
+silent "Cursor: gh pr create that failed is silent"              '{"hook_event_name":"afterShellExecution","command":"gh pr create -b https://github.com/acme/app/pull/3","output":"error"}'
+plays  "Claude: a failing tool -> Singed"      lol/singed_death.wav '{"hook_event_name":"PostToolUseFailure","tool_name":"Bash","error":"exit 1"}'
+plays  "Claude: StopFailure -> Singed"         lol/singed_death.wav '{"hook_event_name":"StopFailure","error":"rate_limit"}'
+plays  "Cursor: stop with status error -> Singed" lol/singed_death.wav '{"hook_event_name":"stop","status":"error"}'
+plays  "Cursor: stop completed -> the Peon"    wc3/orc/shutdown.wav '{"hook_event_name":"stop","status":"completed"}'
+reset
+for i in 1 2 3 4 5 6 7 8; do hook '{"hook_event_name":"PostToolUseFailure","tool_name":"Bash"}' & done; wait; sleep 0.5
+same   "eight tools failing at once -> one death" "$(played)" "lol/singed_death.wav"
 
-echo "== shutdown.sh: the agent finished, or stopped to wait for the user"
-# run_shutdown <json>: run the hook Claude Code / Cursor call, wait for the (async) player. Sets $OUT and $PLAYED.
-run_shutdown() {
-    rm -f "$CONFIG_DIR/gnome.pid" "$CONFIG_DIR/wc3.pid" "$WC3_TEST_LOG"
-    OUT="$(printf '%s' "$1" | bash "$SHUTDOWN_SH")"
-    local i=0
-    while [ $i -lt 20 ] && [ ! -s "$WC3_TEST_LOG" ]; do sleep 0.1; i=$((i + 1)); done
-    PLAYED="$(cat "$WC3_TEST_LOG" 2>/dev/null || true)"
+echo "== which packs get installed"
+must_install
+same  "no flags: keeps the packs you have" "$(packs)" "gnome lol wc3 "
+same  "no flags: keeps the theme"          "$(ls "$SOUNDS/wc3")" "orc"
+must_install --lol; : > "$T/code.log"; must_install --lol
+same  "--lol alone: exactly that pack"     "$(packs)" "lol "
+same  "its hooks, and no others"           "$(ours_claude)" "PostToolUseFailure PostToolUse[Bash|mcp__.*pull_request.*] PreToolUse[Agent|Task|SendMessage] StopFailure UserPromptSubmit"
+check "without wc3, its VS Code extension goes too" grep -q -- '--uninstall-extension' "$T/code.log"
+silent "a moment no installed pack has is silent" "$STOP"
+must_install --lol --theme human
+same  "--theme brings wc3 along"           "$(packs)" "lol wc3 "
+must_install --wc3 --gnome --lol --no-gnome
+same  "--no-gnome wins"                    "$(packs)" "lol wc3 "
+same  "and leaves no gnome event"          "$(ours_cursor)" "afterShellExecution beforeSubmitPrompt stop subagentStart"
+WC3_GNOME=0 must_install --wc3 --gnome
+same  "WC3_GNOME=0 too"                    "$(packs)" "wc3 "
+BEFORE="$(cat "$CLAUDE_SETTINGS" "$CURSOR_HOOKS" "$CONFIG_DIR/packs"; packs)"
+install --wc3 --nosuchpack; same "an unknown pack fails" "$?" "1"
+check "and says which one"                 grep -q -- '--nosuchpack' "$T/install.log"
+same  "and changes nothing"                "$(cat "$CLAUDE_SETTINGS" "$CURSOR_HOOKS" "$CONFIG_DIR/packs"; packs)" "$BEFORE"
+install --No-Such; same "a malformed option fails" "$?" "1"
+
+echo "== a new pack is only a folder (RULES.md)"
+mkdir "$T/repo"; cp -R "$REPO/install.sh" "$REPO/sounds" "$REPO/tests" "$T/repo/"; mkdir -p "$T/repo/sounds/zelda/deep"
+cp "$REPO/sounds/gnome/gnome4.wav" "$T/repo/sounds/zelda/secret.wav"; cp "$REPO/sounds/gnome/gnome5.wav" "$T/repo/sounds/zelda/deep/hey.wav"
+printf 'title Zelda\r\n\r\n# CRLF and no newline at the end\r\ndone,compact secret.wav\r\nerror deep/hey.wav secret.wav' > "$T/repo/sounds/zelda/pack.txt"
+check "lint accepts it"                    bash "$T/repo/tests/lint-packs.sh" "$T/repo"
+WC3_REPO_URL="file://$T/repo" must_install --zelda
+same  "--zelda installs it"                "$(packs)" "zelda "
+plays "and its sounds play"                zelda/secret.wav "$STOP"
+plays "two clips for a moment: one of them" 'zelda/(secret|deep/hey)\.wav' '{"hook_event_name":"PostToolUseFailure","tool_name":"Bash"}'
+
+echo "== lint-packs.sh catches what RULES.md forbids"
+lint_says() { # lint_says <desc> <expected text>, then undo the damage
+    local out; out="$(bash "$T/repo/tests/lint-packs.sh" "$T/repo" 2>&1)"
+    if [ $? -eq 1 ] && [[ "$out" == *"$2"* ]]; then ok "$1"; else fail "$1" "$out"; fi
+    rm -rf "$T/repo/sounds" "$T/repo/install.sh"; cp -R "$REPO/install.sh" "$REPO/sounds" "$T/repo/"
 }
-for tool in AskUserQuestion ExitPlanMode; do
-    run_shutdown "{\"session_id\":\"s\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"$tool\",\"tool_input\":{}}"
-    check "PermissionRequest ($tool) plays shutdown.wav" test "${PLAYED##*/}" = "shutdown.wav"
-    check "PermissionRequest ($tool) prints nothing (stdout could answer the dialog)" test -z "$OUT"
-done
-run_shutdown '{"hook_event_name":"stop","status":"completed","loop_count":0}'
-check "Cursor stop plays shutdown.wav" test "${PLAYED##*/}" = "shutdown.wav"
+L="$T/repo/sounds/lol"
+echo "victory rammus_ok.wav" >> "$L/pack.txt";            lint_says "unknown moment"           "unknown moment 'victory'"
+echo "done ghost.wav" >> "$L/pack.txt";                   lint_says "missing clip"             "lol/ghost.wav: named in pack.txt but missing"
+cp "$L/rammus_ok.wav" "$L/extra.wav";                     lint_says "clip nobody uses"         "lol/extra.wav: not used"
+printf 'ID3 not a wav, just some bytes to fill a header...' > "$L/rammus_ok.wav"; lint_says "wrong audio format" "lol/rammus_ok.wav: must be WAV PCM"
+head -c 200000 /dev/zero >> "$L/rammus_ok.wav";           lint_says "clip too long"            "lol/rammus_ok.wav: longer than 3 s"
+echo "done ../gnome/gnome1.wav" >> "$L/pack.txt";         lint_says "path outside the pack"    "bad file name"
+rm "$L/pack.txt";                                         lint_says "no pack.txt"              "sounds/lol: no pack.txt"
+mv "$L" "$T/repo/sounds/League-2";                        lint_says "folder name is not a flag" "sounds/League-2: the folder name is the flag"
+echo '[ "$LOL" = 1 ] && echo lol' >> "$T/repo/install.sh"; lint_says "code for one pack in install.sh" "install.sh: mentions the pack 'lol'"
 
-echo "== end of turn: Stop and the last message's gnome fire together, only the shutdown voice may be heard"
-LAST_MSG='{"session_id":"s","hook_event_name":"MessageDisplay","final":true,"delta":"bye"}'
-turn_end() { # turn_end <first script> <second script>: run both back to back, then list every clip played
-    rm -f "$CONFIG_DIR"/gnome.* "$CONFIG_DIR/wc3.pid" "$CONFIG_DIR/turn.end" "$WC3_TEST_LOG"
-    printf '%s' "$LAST_MSG" | bash "$1" >/dev/null; printf '%s' "$LAST_MSG" | bash "$2" >/dev/null
-    sleep 1.5
-    PLAYED="$(sed 's#.*/##' "$WC3_TEST_LOG" 2>/dev/null | tr '\n' ' ')"
-}
-turn_end "$SHUTDOWN_SH" "$GNOME_SH"
-check "Stop first, gnome right after -> only shutdown.wav (played: $PLAYED)" test "$PLAYED" = "shutdown.wav "
-turn_end "$GNOME_SH" "$SHUTDOWN_SH"
-check "gnome first, Stop right after -> only shutdown.wav (played: $PLAYED)" test "$PLAYED" = "shutdown.wav "
-echo "$(( $(date +%s) - 5 ))" > "$CONFIG_DIR/turn.end"
-plays "gnome is back once the turn goes on (question answered 5 s ago)" "$LAST_MSG"
+echo "== update from v2.3 (five scripts) replaces every old hook"
+OLD="$CONFIG_DIR/claude-hooks"; LEGACY="$HOME/.cursor/hooks/play-send-sound.sh"
+mkdir -p "$(dirname "$LEGACY")"; touch "$LEGACY" "$OLD/startup.sh" "$OLD/send.sh" "$OLD/shutdown.sh" "$OLD/gnome.sh" "$OLD/lol.sh"; rm -f "$PLAY_SH" "$CONFIG_DIR/packs"
+jq --arg d "$OLD" '.hooks = {"UserPromptSubmit":[{"hooks":[{"type":"command","command":($d+"/send.sh")},{"type":"command","command":"/usr/local/bin/friday.sh"}]}],"Stop":[{"hooks":[{"type":"command","command":($d+"/shutdown.sh")}]}],"PostToolUse":[{"matcher":"Write|Edit|MultiEdit","hooks":[{"type":"command","command":($d+"/gnome.sh")}]},{"matcher":"Bash","hooks":[{"type":"command","command":($d+"/lol.sh")}]}]}' "$CLAUDE_SETTINGS" > "$T/s.json" && mv "$T/s.json" "$CLAUDE_SETTINGS"
+printf '{"version":1,"hooks":{"beforeSubmitPrompt":[{"command":"%s"}],"stop":[{"command":"%s"}],"beforeShellExecution":[{"command":"/usr/local/bin/audit.sh"}]}}' "$LEGACY" "$OLD/shutdown.sh" > "$CURSOR_HOOKS"
+must_install --theme orc
+same  "packs: wc3 + gnome, as before"      "$(packs)" "gnome wc3 "
+same  "only the new script is called"      "$( { jqh '.hooks[][] | .command'; jqc '.hooks[][] | .hooks[].command'; } | grep -E 'wc3-sounds|play-send' | sort -u)" "$PLAY_SH"
+same  "old scripts are gone"               "$(ls "$OLD") $(ls "$(dirname "$LEGACY")")" "play.sh "
+same  "the user's hooks are still there"   "$(jqc '[.hooks[][] | .hooks[].command] | map(select(test("local/bin"))) | join(" ")') $(jqh '.hooks.beforeShellExecution[0].command')" "/usr/local/bin/friday.sh /usr/local/bin/audit.sh"
 
 echo "== uninstall"
-bash "$REPO/install.sh" --uninstall </dev/null >"$T/uninstall.log" 2>&1 || fail "uninstall exit 0" "$(tail -5 "$T/uninstall.log")"
-check "Cursor: user's own hook kept"       test "$(jqh '.hooks.beforeShellExecution[0].command')" = "/usr/local/bin/audit.sh"
-check "Cursor: all wc3 hooks removed"      test "$(jqh '[.hooks[][] | .command] | map(select(test("wc3-sounds|play-send-sound|gnome"))) | length')" = "0"
-check "Claude: user's own hook kept"       test "$(jqc '.hooks.Notification[0].hooks[0].command')" = "/usr/local/bin/notify.sh"
-check "Claude: user hook that shared our entry kept" test "$(jqc '[.hooks.UserPromptSubmit[]?.hooks[].command] | tostring')" = '["/usr/local/bin/friday.sh"]'
-check "Claude: all wc3 hooks removed"      test "$(jqc '[.hooks[][] | .hooks[].command] | map(select(test("wc3-sounds"))) | length')" = "0"
-check "gnome script removed"               test ! -e "$GNOME_SH"
-check "VS Code: hook file removed"         test ! -e "$COPILOT_HOOKS"
-
-echo "== --no-gnome keeps the WC3 voices but drops every gnome hook"
-bash "$REPO/install.sh" --theme human --no-gnome </dev/null >"$T/install3.log" 2>&1 || fail "install.sh --no-gnome exit 0" "$(tail -5 "$T/install3.log")"
-check "Cursor: send hook present"          test "$(jqh '.hooks.beforeSubmitPrompt | length')" = "1"
-check "Cursor: stop hook present"          test "$(jqh '.hooks.stop | length')" = "1"
-check "Claude: PermissionRequest hook present" test "$(jqc '.hooks.PermissionRequest | length')" = "1"
-check "Cursor: no gnome hooks"             test "$(jqh '[.hooks[][] | .command] | map(select(endswith("gnome.sh"))) | length')" = "0"
-check "VS Code: send hook present"         test "$(jqv '.hooks.UserPromptSubmit | length')" = "1"
-check "VS Code: no gnome hooks"            test "$(jqv '[.hooks[][] | .command] | map(select(endswith("gnome.sh"))) | length')" = "0"
-check "Claude: no gnome hooks"             test "$(jqc '[.hooks[][] | .hooks[].command] | map(select(endswith("gnome.sh"))) | length')" = "0"
-bash "$REPO/install.sh" --uninstall </dev/null >/dev/null 2>&1
-
-echo "== --lol: League pack (Rammus / Yasuo / Singed)"
-check "default install has no League hooks" bash -c "! grep -q lol.sh '$CLAUDE_SETTINGS' '$CURSOR_HOOKS' 2>/dev/null"
-bash "$REPO/install.sh" --theme human --lol </dev/null >"$T/install5.log" 2>&1 || fail "install.sh --lol exit 0" "$(tail -5 "$T/install5.log")"
-bash "$REPO/install.sh" --theme human --lol </dev/null >/dev/null 2>&1
-LOL_SH="$CONFIG_DIR/claude-hooks/lol.sh"
-check "lol.sh exists and is executable"    test -x "$LOL_SH"
-for clip in rammus_ok yasuo_sorye_ge_ton singed_death; do
-    check "sound $clip.wav downloaded"     test -s "$HOME/.local/share/wc3-sounds/lol/$clip.wav"
-done
-for evt in UserPromptSubmit PreToolUse PostToolUse PostToolUseFailure StopFailure; do
-    check "Claude: $evt -> exactly one lol hook" test "$(jqc "[.hooks.$evt[].hooks[].command] | map(select(endswith(\"lol.sh\"))) | length")" = "1"
-done
-check "Claude: PreToolUse matcher targets agent tools" test "$(jqc '.hooks.PreToolUse[] | select(.hooks[0].command | endswith("lol.sh")) | .matcher')" = "Agent|Task|SendMessage"
-check "Claude: gnome PostToolUse kept next to lol" test "$(jqc '[.hooks.PostToolUse[].hooks[].command] | map(select(endswith("gnome.sh"))) | length')" = "1"
-for evt in beforeSubmitPrompt subagentStart afterShellExecution stop; do
-    check "Cursor: $evt -> exactly one lol hook" test "$(jqh "[.hooks.$evt[].command] | map(select(endswith(\"lol.sh\"))) | length")" = "1"
-done
-
-# run_lol <json>: run the hook, wait for the async player. Sets $OUT and $PLAYED.
-run_lol() {
-    rm -f "$CONFIG_DIR/lol.stamp" "$CONFIG_DIR/wc3.pid" "$WC3_TEST_LOG"
-    OUT="$(printf '%s' "$1" | bash "$LOL_SH")"
-    local i=0
-    while [ $i -lt 10 ] && [ ! -s "$WC3_TEST_LOG" ]; do sleep 0.1; i=$((i + 1)); done
-    PLAYED="$(cat "$WC3_TEST_LOG" 2>/dev/null || true)"
-}
-lol_plays()  { run_lol "$3"; if [[ "$PLAYED" == *"/lol/$2.wav" ]]; then ok "$1"; else fail "$1" "played: '$PLAYED'"; fi; }
-lol_silent() { run_lol "$2"; if [ -z "$PLAYED" ]; then ok "$1"; else fail "$1" "played: '$PLAYED'"; fi; }
-PR_RESP='"tool_response":{"stdout":"https://github.com/acme/app/pull/42\n"}'
-lol_plays  "Claude: UserPromptSubmit -> Rammus"     rammus_ok '{"hook_event_name":"UserPromptSubmit","prompt":"oi teste"}'
-check      "Claude: UserPromptSubmit stdout is {}" test "$OUT" = "{}"
-lol_plays  "Cursor: beforeSubmitPrompt -> Rammus"  rammus_ok '{"hook_event_name":"beforeSubmitPrompt","prompt":"oi teste"}'
-check      "Cursor: beforeSubmitPrompt answers continue:true" bash -c "printf '%s' '$OUT' | grep -q '\"continue\": *true'"
-check      "Cursor: WC3 send hook kept next to lol" test "$(jqh '[.hooks.beforeSubmitPrompt[].command] | map(select(endswith("play-send-sound.sh"))) | length')" = "1"
-lol_plays  "Claude: Agent tool -> Rammus"          rammus_ok '{"hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"prompt":"x"}}'
-lol_plays  "Claude: SendMessage -> Rammus"         rammus_ok '{"hook_event_name":"PreToolUse","tool_name":"SendMessage","tool_input":{}}'
-lol_silent "Claude: other PreToolUse -> quiet"               '{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}'
-check      "stdout is JSON ({})"                   test "$OUT" = "{}"
-lol_plays  "Cursor: subagentStart -> Rammus"       rammus_ok '{"hook_event_name":"subagentStart"}'
-lol_plays  "Claude: gh pr create with PR URL -> Yasuo" yasuo_sorye_ge_ton "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr create --fill\"},$PR_RESP}"
-lol_silent "Claude: gh pr view (no create) -> quiet"         "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr view 42\"},$PR_RESP}"
-lol_silent "Claude: gh pr create without URL -> quiet"       '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"gh pr create"},"tool_response":{"stdout":"aborted"}}'
-lol_plays  "Claude: MCP create_pull_request -> Yasuo" yasuo_sorye_ge_ton '{"hook_event_name":"PostToolUse","tool_name":"mcp__github__create_pull_request","tool_input":{}}'
-lol_plays  "Cursor: afterShellExecution gh pr create -> Yasuo" yasuo_sorye_ge_ton '{"hook_event_name":"afterShellExecution","command":"gh pr create -t x -b y","output":"https://github.com/acme/app/pull/7"}'
-lol_plays  "Claude: PostToolUseFailure -> Singed"  singed_death '{"hook_event_name":"PostToolUseFailure","tool_name":"Bash","error":"exit 1"}'
-lol_plays  "Claude: StopFailure -> Singed"         singed_death '{"hook_event_name":"StopFailure","error":"rate_limit"}'
-lol_plays  "Cursor: stop with status error -> Singed" singed_death '{"hook_event_name":"stop","status":"error"}'
-lol_silent "Cursor: stop completed -> quiet"                 '{"hook_event_name":"stop","status":"completed"}'
-lol_silent "empty input -> quiet"                            ''
-rm -f "$WC3_TEST_LOG"; date +%s > "$CONFIG_DIR/lol.stamp"
-printf '%s' '{"hook_event_name":"PostToolUseFailure"}' | bash "$LOL_SH" >/dev/null; sleep 0.3
-check "Singed cooldown: no second death within 3 s" test ! -s "$WC3_TEST_LOG"
-
-bash "$REPO/install.sh" --theme human </dev/null >/dev/null 2>&1
-check "re-install without --lol removes Claude lol hooks" test "$(jqc '[.hooks[][] | .hooks[].command] | map(select(endswith("lol.sh"))) | length')" = "0"
-check "re-install without --lol removes Cursor lol hooks" test "$(jqh '[.hooks[][] | .command] | map(select(endswith("lol.sh"))) | length')" = "0"
-check "re-install without --lol removes lol.sh and sounds" bash -c "test ! -e '$LOL_SH' && test ! -d '$HOME/.local/share/wc3-sounds/lol'"
-bash "$REPO/install.sh" --theme human --lol </dev/null >/dev/null 2>&1
-bash "$REPO/install.sh" --uninstall </dev/null >/dev/null 2>&1
-check "uninstall removes every lol hook"   bash -c "! grep -q lol.sh '$CLAUDE_SETTINGS' '$CURSOR_HOOKS' 2>/dev/null"
-
-echo "== Cursor hooks.json absent before install -> created -> gone after uninstall"
-rm -f "$CURSOR_HOOKS"
-bash "$REPO/install.sh" --theme human </dev/null >/dev/null 2>&1 || fail "install exit 0"
-check "created with version 1"             test "$(jqh '.version')" = "1"
-bash "$REPO/install.sh" --uninstall </dev/null >/dev/null 2>&1
-check "file removed (nothing of the user's was in it)" test ! -e "$CURSOR_HOOKS"
+install --uninstall; same "exits 0" "$?" "0"
+same  "Claude: our hooks gone, the user's kept" "$(jqc '[.hooks[][] | .hooks[].command] | join(" ")')" "/usr/local/bin/friday.sh"
+same  "Claude: settings kept"              "$(jqc '.model')" "opus"
+same  "Cursor: our hooks gone, the user's kept" "$(jqh '[.hooks[][] | .command] | join(" ")')" "/usr/local/bin/audit.sh"
+check "files gone"                         test ! -e "$CONFIG_DIR" -a ! -e "$SOUNDS" -a ! -e "$COPILOT_HOOKS" -a ! -e "$HOME/.local/bin/cursor-with-sound"
 check "empty ~/.copilot/hooks dir removed" test ! -d "$HOME/.copilot/hooks"
+rm -f "$CURSOR_HOOKS"; must_install --wc3
+same  "Cursor hooks.json created when missing" "$(jqh '.version')" "1"
+install --uninstall
+check "and removed again (nothing of the user's was in it)" test ! -e "$CURSOR_HOOKS"
 
-echo "== Cursor hooks.json unparseable -> left alone, installer says so and still finishes"
+echo "== a file that is not valid JSON is left alone"
 printf '{ this is not json' > "$CURSOR_HOOKS"
-bash "$REPO/install.sh" --theme human </dev/null >"$T/install4.log" 2>&1; rc=$?
-check "installer exit 0"                   test "$rc" = "0"
-check "file untouched"                     test "$(cat "$CURSOR_HOOKS")" = "{ this is not json"
-check "installer prints a note"            grep -q 'could not update' "$T/install4.log"
-check "installer does not claim success"   bash -c "! grep -q 'Cursor send + agent-finished hooks installed' '$T/install4.log'"
-check "no temp file left in \$TMPDIR"      bash -c "! ls '$T'/tmp.* >/dev/null 2>&1"
+VSCODE="$HOME/.config/Code/User/settings.json"; [ "$(uname -s)" = "Darwin" ] && VSCODE="$HOME/Library/Application Support/Code/User/settings.json"
+mkdir -p "$(dirname "$VSCODE")"; printf '{\n  // my comment\n  "editor.fontSize": 14\n}\n' > "$VSCODE"; cp "$VSCODE" "$T/vscode.before"
+install --theme human; same "installer exits 0" "$?" "0"
+same  "hooks.json untouched"               "$(cat "$CURSOR_HOOKS")" "{ this is not json"
+check "VS Code settings with comments untouched" cmp "$VSCODE" "$T/vscode.before"
+check "says what to add by hand"           grep -q "beforeSubmitPrompt -> $PLAY_SH" "$T/install.log"
+check "does not claim success"             bash -c "! grep -q 'Cursor hooks installed' '$T/install.log'"
+install --uninstall
+check "uninstall says so too"              grep -q "edit $CURSOR_HOOKS" "$T/install.log"
+check "and keeps the script that file may still call" test -x "$PLAY_SH"
 rm -f "$CURSOR_HOOKS"
+if [ "$JQ_MODE" = 0 ]; then
+    echo '{ "editor.fontSize": 14 }' > "$VSCODE"; must_install --theme orc
+    same "VS Code settings without comments get the theme, and keep the rest" "$(jq -c . "$VSCODE")" '{"editor.fontSize":14,"wc3Sounds.theme":"orc"}'
+fi
+check "no temp file left"                  test -z "$(ls -A "$TMPDIR")"
 
 echo ""
 echo "$PASS passed, $FAIL failed"

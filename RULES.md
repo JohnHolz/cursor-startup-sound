@@ -75,7 +75,8 @@ be parsed is left untouched, and the installer prints what to add by hand.
 2. Run `bash tests/lint-packs.sh`.
 3. Try it: `WC3_REPO_URL="file://$PWD" bash install.sh --<name>`
 4. Run `bash tests/test-install.sh` and `bash tests/test-install.sh --jq`. Both must pass.
-5. Add the pack to the table in `README.md` and open a pull request.
+5. Add the pack to the table in `README.md` and open a pull request. Claude offers the packs listed there to people who
+   install by pasting the repo link.
 
 Merge pull requests with a **merge commit**, not squash, so every author keeps their commits.
 

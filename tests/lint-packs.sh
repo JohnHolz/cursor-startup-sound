@@ -54,6 +54,10 @@ for dir in $(find "$REPO/sounds" -mindepth 1 -maxdepth 1 | sort); do
         [ "$(wc -c < "$file")" -le "$MAX_BYTES" ] || problem "sounds/$pack/$f: longer than 3 s"
     done < <(find "$dir" -type f | sort)
 
+    if [ -f "$REPO/README.md" ]; then
+        grep -q "^| \`--$pack\` |" "$REPO/README.md" || problem "README.md: --$pack is not in the table (Claude offers the packs listed there)"
+    fi
+
     # No code per pack. The two default packs are named only where the defaults are set.
     case "$pack" in
         wc3|gnome) ;;

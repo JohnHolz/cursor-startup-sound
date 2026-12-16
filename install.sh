@@ -5,7 +5,7 @@
 # https://github.com/JohnHolz/cursor-startup-sound
 set -e
 
-VERSION="2.4.0"
+VERSION="2.4.1"
 EXT_VERSION="2.0.0"   # VS Code extension (.vsix) version; bumped separately when extension/ changes
 REPO_URL="${WC3_REPO_URL:-https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main}"
 DEFAULT_PACKS="wc3 gnome"   # first install without pack flags
@@ -290,7 +290,11 @@ fi
 # ---------------------------------------------------------------------------
 if [ -z "$PACKS" ]; then
     PACKS="$(cat "$CONFIG_DIR/packs" 2>/dev/null || true)"
-    [ -n "$PACKS" ] || PACKS="$DEFAULT_PACKS"
+    if [ -z "$PACKS" ]; then
+        PACKS="$DEFAULT_PACKS"
+        # before v2.4 there was no packs file: without its gnome.sh, the gnome had been left out
+        if [ -f "$CONFIG_DIR/version" ] && [ ! -f "$HOOK_DIR/gnome.sh" ]; then NO_GNOME=1; fi
+    fi
 fi
 if [ -n "$THEME" ] && ! has_word "$PACKS" "$THEME_PACK"; then PACKS="$THEME_PACK $PACKS"; fi
 WANTED=""
@@ -460,12 +464,13 @@ once_per_3s() {
 
 # Two ranks, by moment and never by pack. Background sounds wait for silence; a voice stops whatever is playing.
 RANK=voice
-case "$MOMENT" in
-  message|memory|compact) RANK=background; once_per_3s background || exit 0 ;;
-  error|subagent|waiting) once_per_3s "$MOMENT" || exit 0 ;;   # these come in bursts
-esac
 NOW=$(date +%s)
 [ "$TURN_OVER" = 1 ] && echo "$NOW" > "$CONFIG_DIR/turn.end"
+case "$MOMENT" in
+  message|memory|compact) RANK=background; once_per_3s background || exit 0 ;;
+  subagent|waiting)       once_per_3s "$MOMENT" || exit 0 ;;                      # these come in bursts
+  error)                  [ "$TURN_OVER" = 1 ] || once_per_3s error || exit 0 ;;  # so do failing tools; a turn ends once
+esac
 
 SND="$(sed -n "$((RANDOM % $(wc -l < "$CONFIG_DIR/moments/$MOMENT") + 1))p" "$CONFIG_DIR/moments/$MOMENT")"
 TOKEN="$$.$RANDOM"

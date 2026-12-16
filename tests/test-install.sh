@@ -21,7 +21,7 @@ mkdir -p "$HOME" "$T/bin"
 
 # Fake players / editor CLI, first in PATH. A clip "lasts" $WC3_TEST_LEN seconds (default: none).
 for p in paplay aplay afplay; do
-    printf '#!/bin/bash\necho "$1" >> "$WC3_TEST_LOG"\n[ -z "${WC3_TEST_LEN:-}" ] || { sleep "$WC3_TEST_LEN"; echo "end $1" >> "$WC3_TEST_LOG"; }\n' > "$T/bin/$p"
+    printf '#!/bin/bash\n[ -f "$1" ] || exit 1\necho "$1" >> "$WC3_TEST_LOG"\n[ -z "${WC3_TEST_LEN:-}" ] || { sleep "$WC3_TEST_LEN"; echo "end $1" >> "$WC3_TEST_LOG"; }\n' > "$T/bin/$p"
 done
 printf '#!/bin/bash\necho "$*" >> "%s"\n' "$T/code.log" > "$T/bin/code"
 chmod +x "$T/bin"/*
@@ -230,6 +230,8 @@ plays  "Cursor: stop completed -> the Peon"    wc3/orc/shutdown.wav '{"hook_even
 reset
 for i in 1 2 3 4 5 6 7 8; do hook '{"hook_event_name":"PostToolUseFailure","tool_name":"Bash"}' & done; wait; sleep 0.5
 same   "eight tools failing at once -> one death" "$(played)" "lol/singed_death.wav"
+reset; hook '{"hook_event_name":"PostToolUseFailure","tool_name":"Bash"}'; hook '{"hook_event_name":"StopFailure","error":"rate_limit"}'; hook "$LAST_MSG"; sleep 1.2
+same   "a tool fails and then an API error ends the answer: both sound, and the gnome does not follow" "$(played)" "lol/singed_death.wav lol/singed_death.wav"
 
 echo "== which packs get installed"
 must_install
@@ -254,7 +256,7 @@ same  "and changes nothing"                "$(cat "$CLAUDE_SETTINGS" "$CURSOR_HO
 install --No-Such; same "a malformed option fails" "$?" "1"
 
 echo "== a new pack is only a folder (RULES.md)"
-mkdir "$T/repo"; cp -R "$REPO/install.sh" "$REPO/sounds" "$REPO/tests" "$T/repo/"; mkdir -p "$T/repo/sounds/zelda/deep"
+mkdir "$T/repo"; cp -R "$REPO/install.sh" "$REPO/sounds" "$REPO/tests" "$REPO/README.md" "$T/repo/"; echo '| `--zelda` | x | x |' >> "$T/repo/README.md"; mkdir -p "$T/repo/sounds/zelda/deep"
 cp "$REPO/sounds/gnome/gnome4.wav" "$T/repo/sounds/zelda/secret.wav"; cp "$REPO/sounds/gnome/gnome5.wav" "$T/repo/sounds/zelda/deep/hey.wav"
 printf 'title Zelda\r\n\r\n# CRLF and no newline at the end\r\ndone,compact secret.wav\r\nerror deep/hey.wav secret.wav' > "$T/repo/sounds/zelda/pack.txt"
 check "lint accepts it"                    bash "$T/repo/tests/lint-packs.sh" "$T/repo"
@@ -267,7 +269,7 @@ echo "== lint-packs.sh catches what RULES.md forbids"
 lint_says() { # lint_says <desc> <expected text>, then undo the damage
     local out; out="$(bash "$T/repo/tests/lint-packs.sh" "$T/repo" 2>&1)"
     if [ $? -eq 1 ] && [[ "$out" == *"$2"* ]]; then ok "$1"; else fail "$1" "$out"; fi
-    rm -rf "$T/repo/sounds" "$T/repo/install.sh"; cp -R "$REPO/install.sh" "$REPO/sounds" "$T/repo/"
+    rm -rf "$T/repo/sounds" "$T/repo/install.sh"; cp -R "$REPO/install.sh" "$REPO/sounds" "$REPO/README.md" "$T/repo/"
 }
 L="$T/repo/sounds/lol"
 echo "victory rammus_ok.wav" >> "$L/pack.txt";            lint_says "unknown moment"           "unknown moment 'victory'"
@@ -276,6 +278,7 @@ cp "$L/rammus_ok.wav" "$L/extra.wav";                     lint_says "clip nobody
 printf 'ID3 not a wav, just some bytes to fill a header...' > "$L/rammus_ok.wav"; lint_says "wrong audio format" "lol/rammus_ok.wav: must be WAV PCM"
 head -c 200000 /dev/zero >> "$L/rammus_ok.wav";           lint_says "clip too long"            "lol/rammus_ok.wav: longer than 3 s"
 echo "done ../gnome/gnome1.wav" >> "$L/pack.txt";         lint_says "path outside the pack"    "bad file name"
+sed -i.bak '/^| `--lol` |/d' "$T/repo/README.md";         lint_says "pack missing from the README table" "README.md: --lol is not in the table"
 rm "$L/pack.txt";                                         lint_says "no pack.txt"              "sounds/lol: no pack.txt"
 mv "$L" "$T/repo/sounds/League-2";                        lint_says "folder name is not a flag" "sounds/League-2: the folder name is the flag"
 echo '[ "$LOL" = 1 ] && echo lol' >> "$T/repo/install.sh"; lint_says "code for one pack in install.sh" "install.sh: mentions the pack 'lol'"
@@ -290,6 +293,10 @@ same  "packs: wc3 + gnome, as before"      "$(packs)" "gnome wc3 "
 same  "only the new script is called"      "$( { jqh '.hooks[][] | .command'; jqc '.hooks[][] | .hooks[].command'; } | grep -E 'wc3-sounds|play-send' | sort -u)" "$PLAY_SH"
 same  "old scripts are gone"               "$(ls "$OLD") $(ls "$(dirname "$LEGACY")")" "play.sh "
 same  "the user's hooks are still there"   "$(jqc '[.hooks[][] | .hooks[].command] | map(select(test("local/bin"))) | join(" ")') $(jqh '.hooks.beforeShellExecution[0].command')" "/usr/local/bin/friday.sh /usr/local/bin/audit.sh"
+
+rm -f "$CONFIG_DIR/packs"; must_install   # v2.3 installed with --no-gnome: no packs file, no gnome.sh
+same  "v2.3 without the gnome stays without it" "$(packs)" "wc3 "
+must_install --wc3 --gnome
 
 echo "== uninstall"
 install --uninstall; same "exits 0" "$?" "0"

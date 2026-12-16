@@ -27,6 +27,45 @@ Works in **Cursor**, **VS Code**, and **Claude Code** — installable via **CLI*
 
 ---
 
+## Install with Claude
+
+Paste this into [Claude Code](https://claude.com/claude-code):
+
+```
+Install https://github.com/JohnHolz/cursor-startup-sound
+```
+
+Claude asks which voices you want, with or without the gnome, and Peon or Peasant. Then it installs them.
+
+### For Claude, or any other AI agent
+
+Someone who gives you this link wants the sounds on their machine. Which ones is their choice, so **ask before
+installing**: in their language, all the questions at once, with your question tool if you have one. Skip whatever they
+have already told you.
+
+1. **Which voices?** One or more. Offer every pack in the table at the top except the gnome: Warcraft III (`--wc3`),
+   League of Legends (`--lol`).
+2. **With the gnome or without?** With: add `--gnome`. Without: leave it out.
+3. **Peon or Peasant?** Only counts with `--wc3`: `--theme orc` is the Peon, `--theme human` the Peasant.
+
+Then run the installer with their flags. On Linux and macOS:
+
+```bash
+f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh -o "$f" && bash "$f" --wc3 --theme orc --gnome
+```
+
+- Exactly the packs named are installed. If `~/.config/wc3-sounds/packs` exists, they already have the ones it lists: name
+  those too if they want to keep them.
+- On Windows only Warcraft III and the gnome are available. Ask questions 2 and 3, and use the PowerShell command below
+  with `--theme`, plus `--no-gnome` if they don't want it.
+- Tell them what changed: hooks in `~/.claude/settings.json`, `~/.cursor/hooks.json` and `~/.copilot/hooks/`, a Cursor
+  launcher, and the VS Code extension. Their own hooks and settings are kept, and `--uninstall` undoes it.
+- Check with them that it works: `~/.config/wc3-sounds/claude-hooks/play.sh send` plays a sound (with only the gnome
+  installed, use `message` instead of `send`). Then they restart their editors.
+- If you can't run commands on their machine, ask the same questions and give them the command.
+
+---
+
 ## What works where
 
 | Moment | Claude Code | Cursor | VS Code* |

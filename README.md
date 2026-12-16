@@ -28,8 +28,8 @@ Works in **Cursor**, **VS Code**, and **Claude Code** — installable via **CLI*
 
 | Moment | Claude Code | Cursor | VS Code* |
 |--------|-------------|--------|----------|
-| open | `SessionStart` | wrapper script | extension |
-| close | — | wrapper script | extension |
+| open | `SessionStart` | wrapper script | extension (`--wc3` only) |
+| close | — | wrapper script | extension (`--wc3` only) |
 | send | `UserPromptSubmit` | `beforeSubmitPrompt` | `UserPromptSubmit` |
 | AI finished | `Stop` | `stop` | `Stop` |
 | AI waiting for you (question, plan, permission) | `PermissionRequest` | — | — |
@@ -64,7 +64,7 @@ curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/
 
 There is no default choice. The installer asks, and nothing is installed until you answer:
 
-1. **Which voices?** Warcraft III, League of Legends, or both.
+1. **Which voices?** One or more of the packs in the table at the top.
 2. **With the gnome, or without?**
 3. **The Peon or the Peasant?** Only for Warcraft III.
 

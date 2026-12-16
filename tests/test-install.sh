@@ -191,12 +191,12 @@ check "lol.sh exists and is executable"    test -x "$LOL_SH"
 for clip in rammus_ok yasuo_sorye_ge_ton singed_death; do
     check "sound $clip.wav downloaded"     test -s "$HOME/.local/share/wc3-sounds/lol/$clip.wav"
 done
-for evt in PreToolUse PostToolUse PostToolUseFailure StopFailure; do
+for evt in UserPromptSubmit PreToolUse PostToolUse PostToolUseFailure StopFailure; do
     check "Claude: $evt -> exactly one lol hook" test "$(jqc "[.hooks.$evt[].hooks[].command] | map(select(endswith(\"lol.sh\"))) | length")" = "1"
 done
 check "Claude: PreToolUse matcher targets agent tools" test "$(jqc '.hooks.PreToolUse[] | select(.hooks[0].command | endswith("lol.sh")) | .matcher')" = "Agent|Task|SendMessage"
 check "Claude: gnome PostToolUse kept next to lol" test "$(jqc '[.hooks.PostToolUse[].hooks[].command] | map(select(endswith("gnome.sh"))) | length')" = "1"
-for evt in subagentStart afterShellExecution stop; do
+for evt in beforeSubmitPrompt subagentStart afterShellExecution stop; do
     check "Cursor: $evt -> exactly one lol hook" test "$(jqh "[.hooks.$evt[].command] | map(select(endswith(\"lol.sh\"))) | length")" = "1"
 done
 
@@ -211,6 +211,11 @@ run_lol() {
 lol_plays()  { run_lol "$3"; if [[ "$PLAYED" == *"/lol/$2.wav" ]]; then ok "$1"; else fail "$1" "played: '$PLAYED'"; fi; }
 lol_silent() { run_lol "$2"; if [ -z "$PLAYED" ]; then ok "$1"; else fail "$1" "played: '$PLAYED'"; fi; }
 PR_RESP='"tool_response":{"stdout":"https://github.com/acme/app/pull/42\n"}'
+lol_plays  "Claude: UserPromptSubmit -> Rammus"     rammus_ok '{"hook_event_name":"UserPromptSubmit","prompt":"oi teste"}'
+check      "Claude: UserPromptSubmit stdout is {}" test "$OUT" = "{}"
+lol_plays  "Cursor: beforeSubmitPrompt -> Rammus"  rammus_ok '{"hook_event_name":"beforeSubmitPrompt","prompt":"oi teste"}'
+check      "Cursor: beforeSubmitPrompt answers continue:true" bash -c "printf '%s' '$OUT' | grep -q '\"continue\": *true'"
+check      "Cursor: WC3 send hook kept next to lol" test "$(jqh '[.hooks.beforeSubmitPrompt[].command] | map(select(endswith("play-send-sound.sh"))) | length')" = "1"
 lol_plays  "Claude: Agent tool -> Rammus"          rammus_ok '{"hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"prompt":"x"}}'
 lol_plays  "Claude: SendMessage -> Rammus"         rammus_ok '{"hook_event_name":"PreToolUse","tool_name":"SendMessage","tool_input":{}}'
 lol_silent "Claude: other PreToolUse -> quiet"               '{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}'

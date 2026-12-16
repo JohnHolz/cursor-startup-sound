@@ -17,7 +17,7 @@ own instructions (memory, plans, `CLAUDE.md`, `AGENTS.md`, Cursor rules), or com
 
 | Voice | When | Claude Code hook | Cursor hook |
 |-------|------|------------------|-------------|
-| Rammus *"OK"* | the agent hands work to another agent | `PreToolUse` (`Agent\|Task\|SendMessage`) | `subagentStart` |
+| Rammus *"OK"* | you send the agent a message, or it hands work to another agent | `UserPromptSubmit`, `PreToolUse` (`Agent\|Task\|SendMessage`) | `beforeSubmitPrompt`, `subagentStart` |
 | Yasuo *"Sorye ge ton"* | a pull request is opened | `PostToolUse` (`gh pr create` printed a `/pull/N` URL, or an MCP `create_pull_request` tool) | `afterShellExecution` (same check) |
 | Singed death | something fails | `PostToolUseFailure` / `StopFailure` | `stop` with `status: "error"` |
 

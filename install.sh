@@ -31,7 +31,8 @@ while [ $# -gt 0 ]; do
             echo ""
             echo "  --theme human|orc   Sound theme (default: human). Or set WC3_THEME."
             echo "  --no-gnome          Skip the Barony gnome (agent step / instructions edit / compact squeak in all three editors). Or WC3_GNOME=0."
-            echo "  --lol               League voices for agent work: Rammus \"OK\" (agent -> subagent request),"
+            echo "  --lol               League voices for agent work: Rammus \"OK\" (each message to the agent, and"
+            echo "                      each agent -> subagent request),"
             echo "                      Yasuo \"Sorye ge ton\" (PR opened), Singed death (error). Or WC3_LOL=1."
             echo "                      Off by default; re-run without it (or with --no-lol) to remove."
             echo "  --uninstall, -u     Remove everything this installer created."
@@ -226,11 +227,11 @@ GNOME_MAP="{\"MessageDisplay\":{\"cmd\":\"$CLAUDE_HOOK_DIR/gnome.sh\"},\"PostToo
 CURSOR_SEND_MAP="{\"beforeSubmitPrompt\":\"$CURSOR_HOOKS_DIR/play-send-sound.sh\"}"
 CURSOR_GNOME_MAP="{\"afterAgentResponse\":\"$CLAUDE_HOOK_DIR/gnome.sh\",\"afterFileEdit\":\"$CLAUDE_HOOK_DIR/gnome.sh\",\"preCompact\":\"$CLAUDE_HOOK_DIR/gnome.sh\"}"
 # Hook maps — League pack (--lol): one script, picks the voice from the event.
-#   Claude Code: PreToolUse(Agent|Task|SendMessage) -> Rammus; PostToolUse(Bash / MCP PR tools) -> Yasuo when a PR
+#   Claude Code: UserPromptSubmit + PreToolUse(Agent|Task|SendMessage) -> Rammus; PostToolUse(Bash / MCP PR tools) -> Yasuo when a PR
 #                was opened; PostToolUseFailure / StopFailure -> Singed
-#   Cursor     : subagentStart -> Rammus; afterShellExecution -> Yasuo (gh pr create); stop(status=error) -> Singed
-LOL_MAP="{\"PreToolUse\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"matcher\":\"Agent|Task|SendMessage\"},\"PostToolUse\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"matcher\":\"Bash|mcp__.*pull_request.*\"},\"PostToolUseFailure\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\"},\"StopFailure\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\"}}"
-CURSOR_LOL_MAP="{\"subagentStart\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"afterShellExecution\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"stop\":\"$CLAUDE_HOOK_DIR/lol.sh\"}"
+#   Cursor     : beforeSubmitPrompt + subagentStart -> Rammus; afterShellExecution -> Yasuo (gh pr create); stop(status=error) -> Singed
+LOL_MAP="{\"UserPromptSubmit\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\"},\"PreToolUse\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"matcher\":\"Agent|Task|SendMessage\"},\"PostToolUse\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"matcher\":\"Bash|mcp__.*pull_request.*\"},\"PostToolUseFailure\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\"},\"StopFailure\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\"}}"
+CURSOR_LOL_MAP="{\"beforeSubmitPrompt\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"subagentStart\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"afterShellExecution\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"stop\":\"$CLAUDE_HOOK_DIR/lol.sh\"}"
 
 # ---------------------------------------------------------------------------
 # Uninstall
@@ -397,7 +398,7 @@ if merge_cursor add "$CURSOR_SEND_MAP"; then
         merge_cursor remove "$CURSOR_GNOME_MAP" && echo "  Barony gnome hooks removed (--no-gnome)"
     fi
     if [ "$LOL" = "1" ]; then
-        merge_cursor add "$CURSOR_LOL_MAP" && echo "  League hooks installed (subagentStart / afterShellExecution / stop)"
+        merge_cursor add "$CURSOR_LOL_MAP" && echo "  League hooks installed (beforeSubmitPrompt / subagentStart / afterShellExecution / stop)"
     else
         merge_cursor remove "$CURSOR_LOL_MAP"
     fi
@@ -484,7 +485,7 @@ else
 fi
 
 # League pack (--lol): ONE script for Claude Code and Cursor, picks the voice from the event.
-#   Rammus "OK"          : the agent hands work to another agent (Claude Code Agent/Task/SendMessage tool, Cursor subagentStart)
+#   Rammus "OK"          : you send the agent a message, or the agent hands work to another agent (Agent/Task/SendMessage, subagentStart)
 #   Yasuo "Sorye ge ton" : a pull request was opened (gh pr create printed a /pull/N URL, or an MCP create-PR tool ran)
 #   Singed death         : something failed (Claude Code PostToolUseFailure / StopFailure, Cursor stop with status "error")
 if [ "$LOL" = "1" ]; then
@@ -493,16 +494,17 @@ if [ "$LOL" = "1" ]; then
 # wc3-sounds: League pack — Rammus on agent requests, Yasuo on PR opened, Singed on errors
 INPUT="\$(cat 2>/dev/null)"
 LOL_DIR="$SOUNDS_DIR/lol"
-echo '{}'   # Claude Code and Cursor both parse our stdout as JSON: allow / no-op
 has() { printf '%s' "\$INPUT" | grep -qE "\$1"; }
 EVENT="\$(printf '%s' "\$INPUT" | grep -oE '"hook_event_name": *"[A-Za-z]+"' | head -1 | grep -oE '[A-Za-z]+"\$' | tr -d '"')"
+# Claude Code and Cursor both parse our stdout as JSON; Cursor's beforeSubmitPrompt wants an explicit continue
+if [ "\$EVENT" = beforeSubmitPrompt ]; then echo '{"continue": true}'; else echo '{}'; fi
 PR_URL='github\\.com/[^/" ]+/[^/" ]+/pull/[0-9]+'
 CLIP=""
 case "\$EVENT" in
   PreToolUse)
     has '"tool_name": *"(Agent|Task|SendMessage)"' && CLIP=rammus_ok ;;
-  subagentStart|SubagentStart)
-    CLIP=rammus_ok ;;
+  UserPromptSubmit|beforeSubmitPrompt|subagentStart|SubagentStart)
+    CLIP=rammus_ok ;;   # a message to the agent, or a subagent starting
   PostToolUse)
     if has '"tool_name": *"Bash"'; then
       has 'gh pr create' && has "\$PR_URL" && CLIP=yasuo_sorye_ge_ton
@@ -544,7 +546,7 @@ if merge_claude add "$BASE_MAP"; then
         merge_claude remove "$GNOME_MAP" && echo "  Barony gnome hooks removed (--no-gnome)"
     fi
     if [ "$LOL" = "1" ]; then
-        merge_claude add "$LOL_MAP" && echo "  League hooks installed (PreToolUse Agent / PostToolUse Bash / PostToolUseFailure / StopFailure)"
+        merge_claude add "$LOL_MAP" && echo "  League hooks installed (UserPromptSubmit / PreToolUse Agent / PostToolUse Bash / PostToolUseFailure / StopFailure)"
     else
         merge_claude remove "$LOL_MAP"
     fi
@@ -681,7 +683,7 @@ if [ "$GNOME" = "1" ]; then
 fi
 echo "  - Claude Code : startup, send, shutdown (hooks)"
 if [ "$LOL" = "1" ]; then
-    echo "  - League pack : Rammus \"OK\" on agent requests, Yasuo on PR opened, Singed on errors (Claude Code + Cursor)"
+    echo "  - League pack : Rammus \"OK\" on each message and agent request, Yasuo on PR opened, Singed on errors (Claude Code + Cursor)"
 fi
 if [ "$GNOME" = "1" ]; then
     echo "                  + Barony gnome: progress text, memory, plan, CLAUDE.md, compact (random clip)"

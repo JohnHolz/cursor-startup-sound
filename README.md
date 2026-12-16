@@ -1,11 +1,7 @@
 # WC3 Editor Sounds 🔊
 
 Game voices in your editor: when it **opens** and **closes**, when you **send a message to the AI**, when the AI
-**finishes or stops to wait for you**, and more. Pick your sound packs, one flag each:
-
-```bash
-install.sh --wc3 --lol --gnome
-```
+**finishes or stops to wait for you**, and more. You pick the sound packs, one flag each:
 
 | Pack | Voices | When |
 |------|--------|------|
@@ -54,22 +50,40 @@ delete `~/.copilot/hooks/wc3-sounds.json` and let the Claude Code hooks do the w
 
 ---
 
-## Install — CLI (Cursor + VS Code + Claude Code)
+## Install
 
-Configures all three at once.
+**With Claude:** paste this repo's link into [Claude Code](https://claude.com/claude-code) and ask it to install. It asks
+you the questions below and does the rest.
 
-### Linux / macOS
+**In a terminal** (Linux, macOS):
+
 ```bash
-# choose your packs:
-curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh | bash -s -- --wc3 --theme orc --lol --gnome
-# the default, --wc3 --gnome:
 curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh | bash
 ```
 
-Exactly the packs you name are installed, so run it again with other flags to add or remove packs. Without pack flags it
-updates the ones you already have.
+There is no default choice. The installer asks, and nothing is installed until you answer:
+
+1. **Which voices?** Warcraft III, League of Legends, or both.
+2. **With the gnome, or without?**
+3. **The Peon or the Peasant?** Only for Warcraft III.
+
+Where it can't ask, such as in a script or run by an AI agent, it prints the questions and stops. Run it again with the
+answers as flags: one per pack from the table above, plus `--theme orc` or `--theme human`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh | bash -s -- <flags>
+```
+
+- Exactly the packs you name are installed, so run it again with other flags to add or remove packs. Without flags it
+  updates the ones you already have.
+- It adds hooks to `~/.claude/settings.json`, `~/.cursor/hooks.json` and `~/.copilot/hooks/`, a Cursor launcher, and the
+  VS Code extension. Your own hooks and settings are kept, and `--uninstall` undoes it.
+- To hear that it works: `~/.config/wc3-sounds/claude-hooks/play.sh send` (with only the gnome, `message`).
 
 ### Windows (PowerShell)
+
+Only Warcraft III and the gnome for now.
+
 ```powershell
 irm https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.ps1 | iex
 # with a theme:

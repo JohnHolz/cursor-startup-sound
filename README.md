@@ -8,6 +8,7 @@ Game voices in your editor: when it **opens** and **closes**, when you **send a 
 | `--wc3` | Warcraft III: Peon (`--theme orc`) or Peasant (`--theme human`) | open, close, send, AI finished or waiting for you |
 | `--gnome` | Barony gnome, one of 8 random squeaks | each AI message mid-work, memory / plan / instruction edits, context compaction |
 | `--lol` | League of Legends: Rammus *"OK"*, Yasuo *"Sorye ge ton"*, Singed's death | send and handing work to another agent, pull request opened, something failed |
+| `--cs` | Counter-Strike 1.6: *"Okay, let's go!"*, *"Affirmative"* / *"Roger that"*, *"Fire in the hole!"*, *"Counter-Terrorists win"* / *"Bomb has been defused"*, *"Terrorists win"* | open, close, send, handing work to another agent, AI finished, something failed |
 
 If two packs have a sound for the same moment, one of them is picked at random. **Want to add a pack?** It is a folder
 with the clips and a small text file, no code: see [RULES.md](RULES.md).
@@ -27,8 +28,8 @@ Works in **Cursor**, **VS Code**, and **Claude Code** — installable via **CLI*
 
 | Moment | Claude Code | Cursor | VS Code* |
 |--------|-------------|--------|----------|
-| open | `SessionStart` | wrapper script | extension |
-| close | — | wrapper script | extension |
+| open | `SessionStart` | wrapper script | extension (`--wc3` only) |
+| close | — | wrapper script | extension (`--wc3` only) |
 | send | `UserPromptSubmit` | `beforeSubmitPrompt` | `UserPromptSubmit` |
 | AI finished | `Stop` | `stop` | `Stop` |
 | AI waiting for you (question, plan, permission) | `PermissionRequest` | — | — |
@@ -63,7 +64,7 @@ curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/
 
 There is no default choice. The installer asks, and nothing is installed until you answer:
 
-1. **Which voices?** Warcraft III, League of Legends, or both.
+1. **Which voices?** One or more of the packs in the table at the top.
 2. **With the gnome, or without?**
 3. **The Peon or the Peasant?** Only for Warcraft III.
 
@@ -156,5 +157,5 @@ bash tests/test-install.sh --jq   # same, with python3 hidden so the jq merge pa
 
 ## License
 
-Code: MIT. Sound clips are Warcraft III assets © Blizzard Entertainment, Barony assets © Turning Wheel LLC and League of
-Legends assets © Riot Games, included for personal use.
+Code: MIT. Sound clips are Warcraft III assets © Blizzard Entertainment, Barony assets © Turning Wheel LLC, League of
+Legends assets © Riot Games and Counter-Strike 1.6 assets © Valve Corporation, included for personal use.

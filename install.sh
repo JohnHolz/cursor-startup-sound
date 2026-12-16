@@ -5,10 +5,10 @@
 # https://github.com/JohnHolz/cursor-startup-sound
 set -e
 
-VERSION="2.4.1"
+VERSION="2.5.0"
 EXT_VERSION="2.0.0"   # VS Code extension (.vsix) version; bumped separately when extension/ changes
 REPO_URL="${WC3_REPO_URL:-https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main}"
-DEFAULT_PACKS="wc3 gnome"   # first install without pack flags
+DEFAULT_PACKS="wc3 gnome"   # with only --theme, and for installs older than the packs file
 THEME_PACK="wc3"            # the pack --theme belongs to; the VS Code extension carries the same voices
 
 # ---------------------------------------------------------------------------
@@ -35,7 +35,7 @@ while [ $# -gt 0 ]; do
             echo "Usage: install.sh [--<pack> ...] [--theme human|orc] [--uninstall]"
             echo ""
             echo "  --<pack>            Install this sound pack; repeat for more (--wc3 --gnome ...). Exactly the packs you"
-            echo "                      name are installed. Without any: the ones you already have, or --wc3 --gnome."
+            echo "                      name are installed. Without any: the ones you already have, or it asks."
             echo "                      All packs: https://github.com/JohnHolz/cursor-startup-sound/tree/main/sounds"
             echo "  --theme human|orc   Voice of the wc3 pack (default: human), which it also selects. Or set WC3_THEME."
             echo "  --no-gnome          Leave the gnome out. Or WC3_GNOME=0."
@@ -288,6 +288,54 @@ fi
 # ---------------------------------------------------------------------------
 # Which packs, which theme
 # ---------------------------------------------------------------------------
+STAGE="$(mktemp -d)"   # everything is downloaded here first
+trap 'rm -rf "$STAGE"' EXIT
+fetch() { curl -fsSL --connect-timeout 10 --max-time 60 "$1" -o "$2" 2>/dev/null; }
+
+# Is there a person at a terminal to answer? Also with curl | bash, where stdin is the script: ask on /dev/tty.
+can_ask() { [ -t 1 ] && ( : < /dev/tty ) 2>/dev/null; }
+
+# First install and nothing chosen: the sounds are a matter of taste, so there is no default. Ask, or without a
+# terminal (a script, an AI agent) print the questions and install nothing.
+choose_packs() {
+    local p title voices="" list="" n=0 answer a
+    fetch "$REPO_URL/sounds/packs.txt" "$STAGE/packs.txt" || die "Could not download the list of sound packs. Nothing was changed."
+    for p in $(tr -d '\r' < "$STAGE/packs.txt"); do
+        [ "$p" = "gnome" ] && continue   # asked on its own: it goes with any voice
+        fetch "$REPO_URL/sounds/$p/pack.txt" "$STAGE/pack.txt" || die "Could not download sounds/$p/pack.txt. Nothing was changed."
+        title="$(tr -d '\r' < "$STAGE/pack.txt" | sed -n 's/^title  *//p')"
+        n=$((n + 1)); voices="${voices:+$voices }$p"
+        list="$list$(printf '     %d) %-10s %s' "$n" "--$p" "$title")
+"
+    done
+    if ! can_ask; then
+        echo "Nothing was installed: the sounds have not been chosen yet. These are questions for the person who will hear them:"
+        echo ""
+        echo "  1. Which voices? One or more:"
+        printf '%s' "$list"
+        echo "  2. With the Barony gnome, squeaking while the AI works, or without it?"
+        echo "     With: --gnome"
+        echo "  3. If --wc3: the Peon or the Peasant?"
+        echo "     --theme orc (Peon), --theme human (Peasant)"
+        echo ""
+        echo "Then run this installer again with the flags of their answers."
+        exit 1
+    fi
+    echo "Which voices do you want?"
+    printf '%s' "$list"
+    printf 'One or more numbers, or 0 for none [1]: '
+    read -r answer < /dev/tty
+    for a in $(echo "${answer:-1}" | tr ',' ' ' | tr -cd '0-9 '); do
+        n=0
+        for p in $voices; do n=$((n + 1)); if [ "$n" = "$a" ]; then PACKS="$PACKS $p"; fi; done
+    done
+    printf 'With the Barony gnome, squeaking while the AI works? [Y/n]: '
+    read -r answer < /dev/tty
+    case "$answer" in [nN]*) ;; *) PACKS="$PACKS gnome" ;; esac
+    [ -n "$PACKS" ] || die "No sound pack chosen. Nothing was installed."
+}
+if [ -z "$PACKS$THEME" ] && [ "$NO_GNOME" = "0" ] && [ ! -f "$CONFIG_DIR/version" ]; then choose_packs; fi
+
 if [ -z "$PACKS" ]; then
     PACKS="$(cat "$CONFIG_DIR/packs" 2>/dev/null || true)"
     if [ -z "$PACKS" ]; then
@@ -308,12 +356,12 @@ PACKS="$WANTED"
 [ -n "$THEME" ] || THEME="$(cat "$CONFIG_DIR/theme" 2>/dev/null || true)"
 if [ -z "$THEME" ]; then
     THEME="human"
-    if [ -t 0 ] && has_word "$PACKS" "$THEME_PACK"; then
-        echo "Choose a sound theme:"
-        echo "  1) human (Peasant)"
-        echo "  2) orc   (Peon)"
-        printf "Theme [1]: "
-        read -r choice
+    if has_word "$PACKS" "$THEME_PACK" && can_ask; then
+        echo "Whose voice for --$THEME_PACK?"
+        echo "     1) human (Peasant)"
+        echo "     2) orc   (Peon)"
+        printf 'Voice [1]: '
+        read -r choice < /dev/tty
         case "$choice" in 2|orc) THEME="orc";; esac
     fi
 fi
@@ -337,11 +385,7 @@ echo ""
 
 # --- 1. Download the packs into a staging folder: nothing is touched until every file is here ---
 echo "[1/5] Downloading sounds..."
-STAGE="$(mktemp -d)"
-trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/sounds" "$STAGE/moments"
-
-fetch() { curl -fsSL --connect-timeout 10 --max-time 60 "$1" -o "$2" 2>/dev/null; }
 
 # load_pack <name>: read sounds/<name>/pack.txt, download its clips, add them to the moments it names
 load_pack() {
@@ -675,6 +719,6 @@ fi
 echo ""
 echo "Done! Packs installed: $PACKS. Restart your editors to activate the hooks."
 echo "Commands:"
-echo "  Choose packs: curl -fsSL $REPO_URL/install.sh | bash -s -- --wc3 --gnome     (one flag per pack)"
+echo "  Choose packs: curl -fsSL $REPO_URL/install.sh | bash -s -- --<pack> --<pack>"
 echo "  Switch theme: curl -fsSL $REPO_URL/install.sh | bash -s -- --theme orc"
 echo "  Uninstall:    curl -fsSL $REPO_URL/install.sh | bash -s -- --uninstall"

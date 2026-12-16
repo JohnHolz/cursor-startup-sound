@@ -20,6 +20,7 @@ fi
 
 for dir in $(find "$REPO/sounds" -mindepth 1 -maxdepth 1 | sort); do
     pack="$(basename "$dir")"
+    [ "$pack" = "packs.txt" ] && continue
     [ -d "$dir" ] || { problem "sounds/$pack: only pack folders belong in sounds/"; continue; }
     [[ "$pack" =~ ^[a-z0-9]+$ ]] || problem "sounds/$pack: the folder name is the flag, so only a-z and 0-9"
     case "$pack" in theme|uninstall|help) problem "sounds/$pack: --$pack is already an installer option" ;; esac
@@ -55,14 +56,19 @@ for dir in $(find "$REPO/sounds" -mindepth 1 -maxdepth 1 | sort); do
     done < <(find "$dir" -type f | sort)
 
     if [ -f "$REPO/README.md" ]; then
-        grep -q "^| \`--$pack\` |" "$REPO/README.md" || problem "README.md: --$pack is not in the table (Claude offers the packs listed there)"
+        grep -q "^| \`--$pack\` |" "$REPO/README.md" || problem "README.md: --$pack is not in the table"
     fi
+    grep -qx -- "$pack" "$REPO/sounds/packs.txt" || problem "sounds/packs.txt: $pack is missing, so the installer does not offer it"
 
     # No code per pack. The two default packs are named only where the defaults are set.
     case "$pack" in
         wc3|gnome) ;;
         *) grep -qwi -- "$pack" "$REPO/install.sh" && problem "install.sh: mentions the pack '$pack'; packs are data, see RULES.md" ;;
     esac
+done
+
+for pack in $(cat "$REPO/sounds/packs.txt"); do
+    [ -d "$REPO/sounds/$pack" ] || problem "sounds/packs.txt: there is no sounds/$pack"
 done
 
 [ "$PROBLEMS" -eq 0 ]

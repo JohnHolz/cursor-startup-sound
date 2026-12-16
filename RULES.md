@@ -15,6 +15,8 @@ install.sh --wc3 --lol --gnome
 - **No code per pack.** A pack gets no flag, variable, hook map or script of its own in `install.sh`. The only names
   there are the defaults, `wc3` and `gnome`. If a pack needs something the installer can't do, add it for every pack
   (see rule 4).
+- **No default choice.** The installer asks which packs to install. Where nobody can answer (a script, an AI agent) it prints
+  the questions and installs nothing.
 - No `--no-<pack>` flags. Leaving the flag out is enough: exactly the packs named are installed.
   (`--no-gnome` is older than this rule and stays only for compatibility.)
 
@@ -75,8 +77,8 @@ be parsed is left untouched, and the installer prints what to add by hand.
 2. Run `bash tests/lint-packs.sh`.
 3. Try it: `WC3_REPO_URL="file://$PWD" bash install.sh --<name>`
 4. Run `bash tests/test-install.sh` and `bash tests/test-install.sh --jq`. Both must pass.
-5. Add the pack to the table in `README.md` and open a pull request. Claude offers the packs listed there to people who
-   install by pasting the repo link.
+5. Add its name to `sounds/packs.txt`, which the installer offers from, and a row to the table in `README.md`. Then open
+   a pull request.
 
 Merge pull requests with a **merge commit**, not squash, so every author keeps their commits.
 

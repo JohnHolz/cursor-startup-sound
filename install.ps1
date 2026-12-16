@@ -7,7 +7,7 @@ param()
 
 $ErrorActionPreference = "Stop"
 
-$VERSION     = "2.4.1"
+$VERSION     = "2.5.0"
 $EXT_VERSION = "2.0.0"   # VS Code extension (.vsix) version; bumped separately when extension/ changes
 $REPO_URL    = if ($env:WC3_REPO_URL) { $env:WC3_REPO_URL } else { "https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main" }
 $GNOME_CLIPS = 8         # sounds/gnome/gnome1..N.wav (Barony idle + spot voices; death screams left out)

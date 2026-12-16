@@ -1,11 +1,7 @@
 # WC3 Editor Sounds 🔊
 
 Game voices in your editor: when it **opens** and **closes**, when you **send a message to the AI**, when the AI
-**finishes or stops to wait for you**, and more. Pick your sound packs, one flag each:
-
-```bash
-install.sh --wc3 --lol --gnome
-```
+**finishes or stops to wait for you**, and more. You pick the sound packs, one flag each:
 
 | Pack | Voices | When |
 |------|--------|------|
@@ -24,45 +20,6 @@ The `--wc3` voices:
 | `orc`   | Peon    | *"Ready to work!"* | *"What you want?"* | *"Work complete!"* |
 
 Works in **Cursor**, **VS Code**, and **Claude Code** — installable via **CLI** or as a **VS Code extension**.
-
----
-
-## Install with Claude
-
-Paste this into [Claude Code](https://claude.com/claude-code):
-
-```
-Install https://github.com/JohnHolz/cursor-startup-sound
-```
-
-Claude asks which voices you want, with or without the gnome, and Peon or Peasant. Then it installs them.
-
-### For Claude, or any other AI agent
-
-Someone who gives you this link wants the sounds on their machine. Which ones is their choice, so **ask before
-installing**: in their language, all the questions at once, with your question tool if you have one. Skip whatever they
-have already told you.
-
-1. **Which voices?** One or more. Offer every pack in the table at the top except the gnome: Warcraft III (`--wc3`),
-   League of Legends (`--lol`).
-2. **With the gnome or without?** With: add `--gnome`. Without: leave it out.
-3. **Peon or Peasant?** Only counts with `--wc3`: `--theme orc` is the Peon, `--theme human` the Peasant.
-
-Then run the installer with their flags. On Linux and macOS:
-
-```bash
-f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh -o "$f" && bash "$f" --wc3 --theme orc --gnome
-```
-
-- Exactly the packs named are installed. If `~/.config/wc3-sounds/packs` exists, they already have the ones it lists: name
-  those too if they want to keep them.
-- On Windows only Warcraft III and the gnome are available. Ask questions 2 and 3, and use the PowerShell command below
-  with `--theme`, plus `--no-gnome` if they don't want it.
-- Tell them what changed: hooks in `~/.claude/settings.json`, `~/.cursor/hooks.json` and `~/.copilot/hooks/`, a Cursor
-  launcher, and the VS Code extension. Their own hooks and settings are kept, and `--uninstall` undoes it.
-- Check with them that it works: `~/.config/wc3-sounds/claude-hooks/play.sh send` plays a sound (with only the gnome
-  installed, use `message` instead of `send`). Then they restart their editors.
-- If you can't run commands on their machine, ask the same questions and give them the command.
 
 ---
 
@@ -93,22 +50,40 @@ delete `~/.copilot/hooks/wc3-sounds.json` and let the Claude Code hooks do the w
 
 ---
 
-## Install — CLI (Cursor + VS Code + Claude Code)
+## Install
 
-Configures all three at once.
+**With Claude:** paste this repo's link into [Claude Code](https://claude.com/claude-code) and ask it to install. It asks
+you the questions below and does the rest.
 
-### Linux / macOS
+**In a terminal** (Linux, macOS):
+
 ```bash
-# choose your packs:
-curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh | bash -s -- --wc3 --theme orc --lol --gnome
-# the default, --wc3 --gnome:
 curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh | bash
 ```
 
-Exactly the packs you name are installed, so run it again with other flags to add or remove packs. Without pack flags it
-updates the ones you already have.
+There is no default choice. The installer asks, and nothing is installed until you answer:
+
+1. **Which voices?** Warcraft III, League of Legends, or both.
+2. **With the gnome, or without?**
+3. **The Peon or the Peasant?** Only for Warcraft III.
+
+Where it can't ask, such as in a script or run by an AI agent, it prints the questions and stops. Run it again with the
+answers as flags: one per pack from the table above, plus `--theme orc` or `--theme human`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh | bash -s -- <flags>
+```
+
+- Exactly the packs you name are installed, so run it again with other flags to add or remove packs. Without flags it
+  updates the ones you already have.
+- It adds hooks to `~/.claude/settings.json`, `~/.cursor/hooks.json` and `~/.copilot/hooks/`, a Cursor launcher, and the
+  VS Code extension. Your own hooks and settings are kept, and `--uninstall` undoes it.
+- To hear that it works: `~/.config/wc3-sounds/claude-hooks/play.sh send` (with only the gnome, `message`).
 
 ### Windows (PowerShell)
+
+Only Warcraft III and the gnome for now.
+
 ```powershell
 irm https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.ps1 | iex
 # with a theme:

@@ -83,7 +83,23 @@ EOF
 echo "== packs follow RULES.md"
 LINT="$(bash "$REPO/tests/lint-packs.sh" 2>&1)" && ok "tests/lint-packs.sh finds no problem" || fail "tests/lint-packs.sh finds no problem" "$LINT"
 
-echo "== default install, twice (must be idempotent)"
+echo "== first install without a choice: no default, it asks"
+install; same "nobody to ask: fails" "$?" "1"
+for q in 'Which voices' '--wc3 *Warcraft III' '--lol *League of Legends' 'With the Barony gnome' '--theme orc (Peon)'; do
+    check "prints the question: $q"   grep -q -- "$q" "$T/install.log"
+done
+check "and installs nothing"          test ! -e "$CONFIG_DIR" -a ! -e "$SOUNDS"
+if script --version 2>/dev/null | grep -q util-linux; then
+    ask() { printf "$1" | script -qec "cat '$REPO/install.sh' | bash" /dev/null >"$T/install.log" 2>&1; }   # like curl | bash in a terminal
+    ask '1 2\nn\n2\n'
+    same "in a terminal: both voices, no gnome, the Peon" "$(packs)$(ls "$SOUNDS/wc3")" "lol wc3 orc"
+    install --uninstall; ask '2\ny\n'
+    same "League with the gnome (no Peon or Peasant question)" "$(packs)" "gnome lol "
+    install --uninstall; ask '0\nn\n'
+    check "none at all: installs nothing" test ! -e "$SOUNDS"
+fi
+
+echo "== --theme alone: wc3 + gnome, twice (must be idempotent)"
 must_install --theme human
 # the user adds a hook of their own inside the very entry we created (same "hooks" array as our command)
 jq '(.hooks.UserPromptSubmit[0].hooks) += [{"type":"command","command":"/usr/local/bin/friday.sh","timeout":10}]' "$CLAUDE_SETTINGS" > "$T/s.json" && mv "$T/s.json" "$CLAUDE_SETTINGS"
@@ -256,7 +272,7 @@ same  "and changes nothing"                "$(cat "$CLAUDE_SETTINGS" "$CURSOR_HO
 install --No-Such; same "a malformed option fails" "$?" "1"
 
 echo "== a new pack is only a folder (RULES.md)"
-mkdir "$T/repo"; cp -R "$REPO/install.sh" "$REPO/sounds" "$REPO/tests" "$REPO/README.md" "$T/repo/"; echo '| `--zelda` | x | x |' >> "$T/repo/README.md"; mkdir -p "$T/repo/sounds/zelda/deep"
+mkdir "$T/repo"; cp -R "$REPO/install.sh" "$REPO/sounds" "$REPO/tests" "$REPO/README.md" "$T/repo/"; echo '| `--zelda` | x | x |' >> "$T/repo/README.md"; echo zelda >> "$T/repo/sounds/packs.txt"; mkdir -p "$T/repo/sounds/zelda/deep"
 cp "$REPO/sounds/gnome/gnome4.wav" "$T/repo/sounds/zelda/secret.wav"; cp "$REPO/sounds/gnome/gnome5.wav" "$T/repo/sounds/zelda/deep/hey.wav"
 printf 'title Zelda\r\n\r\n# CRLF and no newline at the end\r\ndone,compact secret.wav\r\nerror deep/hey.wav secret.wav' > "$T/repo/sounds/zelda/pack.txt"
 check "lint accepts it"                    bash "$T/repo/tests/lint-packs.sh" "$T/repo"
@@ -279,6 +295,8 @@ printf 'ID3 not a wav, just some bytes to fill a header...' > "$L/rammus_ok.wav"
 head -c 200000 /dev/zero >> "$L/rammus_ok.wav";           lint_says "clip too long"            "lol/rammus_ok.wav: longer than 3 s"
 echo "done ../gnome/gnome1.wav" >> "$L/pack.txt";         lint_says "path outside the pack"    "bad file name"
 sed -i.bak '/^| `--lol` |/d' "$T/repo/README.md";         lint_says "pack missing from the README table" "README.md: --lol is not in the table"
+echo zelda >> "$T/repo/sounds/packs.txt";                 lint_says "packs.txt names a pack that is not there" "there is no sounds/zelda"
+sed -i.bak '/^lol$/d' "$T/repo/sounds/packs.txt"; rm "$T/repo/sounds/packs.txt.bak"; lint_says "packs.txt misses a pack" "sounds/packs.txt: lol is missing"
 rm "$L/pack.txt";                                         lint_says "no pack.txt"              "sounds/lol: no pack.txt"
 mv "$L" "$T/repo/sounds/League-2";                        lint_says "folder name is not a flag" "sounds/League-2: the folder name is the flag"
 echo '[ "$LOL" = 1 ] && echo lol' >> "$T/repo/install.sh"; lint_says "code for one pack in install.sh" "install.sh: mentions the pack 'lol'"

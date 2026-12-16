@@ -14,6 +14,7 @@ GNOME_CLIPS=8         # sounds/gnome/gnome1..N.wav (Barony idle + spot voices; d
 # ---------------------------------------------------------------------------
 THEME="${WC3_THEME:-}"
 GNOME="${WC3_GNOME:-1}"
+LOL="${WC3_LOL:-0}"
 DO_UNINSTALL=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -21,13 +22,19 @@ while [ $# -gt 0 ]; do
         --theme)        THEME="$2"; shift ;;
         --theme=*)      THEME="${1#*=}" ;;
         --no-gnome)     GNOME=0 ;;
+        --lol)          LOL=1 ;;
+        --no-lol)       LOL=0 ;;
         --help|-h)
             echo "WC3 Editor Sounds installer v$VERSION"
             echo ""
-            echo "Usage: install.sh [--theme human|orc] [--no-gnome] [--uninstall]"
+            echo "Usage: install.sh [--theme human|orc] [--no-gnome] [--lol] [--uninstall]"
             echo ""
             echo "  --theme human|orc   Sound theme (default: human). Or set WC3_THEME."
             echo "  --no-gnome          Skip the Barony gnome (agent step / instructions edit / compact squeak in all three editors). Or WC3_GNOME=0."
+            echo "  --lol               League voices for agent work: Rammus \"OK\" (each message to the agent, and"
+            echo "                      each agent -> subagent request),"
+            echo "                      Yasuo \"Sorye ge ton\" (PR opened), Singed death (error). Or WC3_LOL=1."
+            echo "                      Off by default; re-run without it (or with --no-lol) to remove."
             echo "  --uninstall, -u     Remove everything this installer created."
             exit 0 ;;
         *) echo "Unknown option: $1"; exit 1 ;;
@@ -235,6 +242,12 @@ GNOME_MAP="{\"MessageDisplay\":{\"cmd\":\"$CLAUDE_HOOK_DIR/gnome.sh\"},\"PostToo
 # stop uses the very command Claude's Stop uses: Cursor also imports ~/.claude/settings.json and dedupes by command.
 CURSOR_BASE_MAP="{\"beforeSubmitPrompt\":\"$CURSOR_HOOKS_DIR/play-send-sound.sh\",\"stop\":\"$CLAUDE_HOOK_DIR/shutdown.sh\"}"
 CURSOR_GNOME_MAP="{\"afterAgentResponse\":\"$CLAUDE_HOOK_DIR/gnome.sh\",\"afterFileEdit\":\"$CLAUDE_HOOK_DIR/gnome.sh\",\"preCompact\":\"$CLAUDE_HOOK_DIR/gnome.sh\"}"
+# Hook maps — League pack (--lol): one script, picks the voice from the event.
+#   Claude Code: UserPromptSubmit + PreToolUse(Agent|Task|SendMessage) -> Rammus; PostToolUse(Bash / MCP PR tools) -> Yasuo when a PR
+#                was opened; PostToolUseFailure / StopFailure -> Singed
+#   Cursor     : beforeSubmitPrompt + subagentStart -> Rammus; afterShellExecution -> Yasuo (gh pr create); stop(status=error) -> Singed
+LOL_MAP="{\"UserPromptSubmit\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\"},\"PreToolUse\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"matcher\":\"Agent|Task|SendMessage\"},\"PostToolUse\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"matcher\":\"Bash|mcp__.*pull_request.*\"},\"PostToolUseFailure\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\"},\"StopFailure\":{\"cmd\":\"$CLAUDE_HOOK_DIR/lol.sh\"}}"
+CURSOR_LOL_MAP="{\"beforeSubmitPrompt\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"subagentStart\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"afterShellExecution\":\"$CLAUDE_HOOK_DIR/lol.sh\",\"stop\":\"$CLAUDE_HOOK_DIR/lol.sh\"}"
 
 # ---------------------------------------------------------------------------
 # Uninstall
@@ -253,7 +266,7 @@ if [ "$DO_UNINSTALL" = "1" ]; then
     rm -f "$BIN_DIR/cursor-with-sound"
     rm -f "$CURSOR_HOOKS_DIR/play-send-sound.sh"
     if [ -f "$CURSOR_HOOKS_FILE" ]; then
-        if merge_cursor remove "$CURSOR_BASE_MAP" && merge_cursor remove "$CURSOR_GNOME_MAP"; then
+        if merge_cursor remove "$CURSOR_BASE_MAP" && merge_cursor remove "$CURSOR_GNOME_MAP" && merge_cursor remove "$CURSOR_LOL_MAP"; then
             echo "  Removed Cursor hooks from hooks.json"
         else
             echo "  Note: edit ~/.cursor/hooks.json to remove the wc3-sounds hooks (needs python3 or jq, and a valid JSON file)"
@@ -266,7 +279,7 @@ if [ "$DO_UNINSTALL" = "1" ]; then
     fi
     # Claude Code hooks
     if [ -f "$CLAUDE_SETTINGS" ]; then
-        if merge_claude remove "$BASE_MAP" && merge_claude remove "$GNOME_MAP"; then
+        if merge_claude remove "$BASE_MAP" && merge_claude remove "$GNOME_MAP" && merge_claude remove "$LOL_MAP"; then
             echo "  Removed Claude Code hooks from settings.json"
         else
             echo "  Note: edit ~/.claude/settings.json to remove the wc3-sounds hooks (needs python3 or jq, and a valid JSON file)"
@@ -335,6 +348,14 @@ if [ "$GNOME" = "1" ]; then
         curl -sL "$REPO_URL/sounds/gnome/gnome$i.wav" -o "$SOUNDS_DIR/gnome/gnome$i.wav"
     done
 fi
+rm -rf "$SOUNDS_DIR/lol"
+if [ "$LOL" = "1" ]; then
+    echo "      + League pack (Rammus / Yasuo / Singed)..."
+    mkdir -p "$SOUNDS_DIR/lol"
+    for clip in rammus_ok yasuo_sorye_ge_ton singed_death; do
+        curl -sL "$REPO_URL/sounds/lol/$clip.wav" -o "$SOUNDS_DIR/lol/$clip.wav"
+    done
+fi
 
 # --- 2. Cursor: wrapper (startup/shutdown) ---------------------------------
 echo "[2/5] Configuring Cursor wrapper..."
@@ -391,6 +412,11 @@ if merge_cursor add "$CURSOR_BASE_MAP"; then
         merge_cursor add "$CURSOR_GNOME_MAP" && echo "  Barony gnome hooks installed (afterAgentResponse / afterFileEdit / preCompact)"
     else
         merge_cursor remove "$CURSOR_GNOME_MAP" && echo "  Barony gnome hooks removed (--no-gnome)"
+    fi
+    if [ "$LOL" = "1" ]; then
+        merge_cursor add "$CURSOR_LOL_MAP" && echo "  League hooks installed (beforeSubmitPrompt / subagentStart / afterShellExecution / stop)"
+    else
+        merge_cursor remove "$CURSOR_LOL_MAP"
     fi
 else
     echo "  Note: could not update ~/.cursor/hooks.json (needs python3 or jq, and a valid JSON file). Add these under \"hooks\":"
@@ -481,12 +507,71 @@ else
     rm -f "$CLAUDE_HOOK_DIR/gnome.sh"
 fi
 
+# League pack (--lol): ONE script for Claude Code and Cursor, picks the voice from the event.
+#   Rammus "OK"          : you send the agent a message, or the agent hands work to another agent (Agent/Task/SendMessage, subagentStart)
+#   Yasuo "Sorye ge ton" : a pull request was opened (gh pr create printed a /pull/N URL, or an MCP create-PR tool ran)
+#   Singed death         : something failed (Claude Code PostToolUseFailure / StopFailure, Cursor stop with status "error")
+if [ "$LOL" = "1" ]; then
+    cat > "$CLAUDE_HOOK_DIR/lol.sh" << EOF
+#!/bin/bash
+# wc3-sounds: League pack — Rammus on agent requests, Yasuo on PR opened, Singed on errors
+INPUT="\$(cat 2>/dev/null)"
+LOL_DIR="$SOUNDS_DIR/lol"
+has() { printf '%s' "\$INPUT" | grep -qE "\$1"; }
+EVENT="\$(printf '%s' "\$INPUT" | grep -oE '"hook_event_name": *"[A-Za-z]+"' | head -1 | grep -oE '[A-Za-z]+"\$' | tr -d '"')"
+# Claude Code and Cursor both parse our stdout as JSON; Cursor's beforeSubmitPrompt wants an explicit continue
+if [ "\$EVENT" = beforeSubmitPrompt ]; then echo '{"continue": true}'; else echo '{}'; fi
+PR_URL='github\\.com/[^/" ]+/[^/" ]+/pull/[0-9]+'
+CLIP=""
+case "\$EVENT" in
+  PreToolUse)
+    has '"tool_name": *"(Agent|Task|SendMessage)"' && CLIP=rammus_ok ;;
+  UserPromptSubmit|beforeSubmitPrompt|subagentStart|SubagentStart)
+    CLIP=rammus_ok ;;   # a message to the agent, or a subagent starting
+  PostToolUse)
+    if has '"tool_name": *"Bash"'; then
+      has 'gh pr create' && has "\$PR_URL" && CLIP=yasuo_sorye_ge_ton
+    elif has '"tool_name": *"mcp__[^"]*create_pull_request"'; then
+      CLIP=yasuo_sorye_ge_ton
+    fi ;;
+  afterShellExecution)
+    has 'gh pr create' && has "\$PR_URL" && CLIP=yasuo_sorye_ge_ton ;;
+  PostToolUseFailure|StopFailure)
+    CLIP=singed_death ;;
+  stop)
+    has '"status": *"error"' && CLIP=singed_death ;;
+esac
+[ -z "\$CLIP" ] && exit 0
+# Singed can fire on a burst of failing tools: at most one death per 3 s (the clip is ~2 s)
+if [ "\$CLIP" = singed_death ]; then
+  now=\$(date +%s); last=\$(cat "$CONFIG_DIR/lol.stamp" 2>/dev/null || echo 0)
+  [ "\$((now - last))" -lt 3 ] && exit 0
+  echo "\$now" > "$CONFIG_DIR/lol.stamp"
+fi
+SND="\$LOL_DIR/\$CLIP.wav"
+# Same rank as the WC3 voices: stop a gnome that is playing (or waiting its turn), and make later gnomes wait for us
+G="\$(cut -d' ' -f1 "$CONFIG_DIR/gnome.pid" 2>/dev/null)"
+[ -n "\$G" ] && kill -0 "\$G" 2>/dev/null && kill -- -"\$G" 2>/dev/null; rm -f "$CONFIG_DIR/gnome.pid"
+$( [ "$PLATFORM" = "linux" ] && echo '( paplay "$SND" 2>/dev/null || aplay "$SND" 2>/dev/null ) >/dev/null 2>&1 </dev/null &' || echo '( afplay "$SND" 2>/dev/null ) >/dev/null 2>&1 </dev/null &' )
+echo \$! > "$CONFIG_DIR/wc3.pid"
+exit 0
+EOF
+    chmod +x "$CLAUDE_HOOK_DIR/lol.sh"
+else
+    rm -f "$CLAUDE_HOOK_DIR/lol.sh"
+fi
+
 if merge_claude add "$BASE_MAP"; then
     echo "  Claude Code hooks installed (SessionStart / UserPromptSubmit / Stop / PermissionRequest)"
     if [ "$GNOME" = "1" ]; then
         merge_claude add "$GNOME_MAP" && echo "  Barony gnome hooks installed (MessageDisplay / PostToolUse / PreCompact)"
     else
         merge_claude remove "$GNOME_MAP" && echo "  Barony gnome hooks removed (--no-gnome)"
+    fi
+    if [ "$LOL" = "1" ]; then
+        merge_claude add "$LOL_MAP" && echo "  League hooks installed (UserPromptSubmit / PreToolUse Agent / PostToolUse Bash / PostToolUseFailure / StopFailure)"
+    else
+        merge_claude remove "$LOL_MAP"
     fi
 else
     echo "  Note: could not update ~/.claude/settings.json (needs python3 or jq, and a valid JSON file). Add these under \"hooks\":"
@@ -620,6 +705,9 @@ if [ "$GNOME" = "1" ]; then
     echo "                  + Barony gnome: each agent message, rules/plans/AGENTS.md edits, compact (random clip)"
 fi
 echo "  - Claude Code : startup, send, answer finished / waiting for you (hooks)"
+if [ "$LOL" = "1" ]; then
+    echo "  - League pack : Rammus \"OK\" on each message and agent request, Yasuo on PR opened, Singed on errors (Claude Code + Cursor)"
+fi
 if [ "$GNOME" = "1" ]; then
     echo "                  + Barony gnome: progress text, memory, plan, CLAUDE.md, compact (random clip)"
 fi
@@ -629,5 +717,6 @@ echo ""
 echo "Restart your editors to activate hooks."
 echo "Commands:"
 echo "  Switch theme: curl -fsSL $REPO_URL/install.sh | bash -s -- --theme orc"
+echo "  League pack:  curl -fsSL $REPO_URL/install.sh | bash -s -- --lol"
 echo "  No gnome:     curl -fsSL $REPO_URL/install.sh | bash -s -- --no-gnome"
 echo "  Uninstall:    curl -fsSL $REPO_URL/install.sh | bash -s -- --uninstall"

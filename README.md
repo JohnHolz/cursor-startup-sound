@@ -14,6 +14,17 @@ Pick your faction:
 own instructions (memory, plans, `CLAUDE.md`, `AGENTS.md`, Cursor rules), or compacts context. Works in
 **Claude Code**, **Cursor** and **VS Code** (Copilot agent hooks). Opt out with `--no-gnome`.
 
+**Bonus (opt-in, `--lol`):** a **League of Legends** pack for agent work, in **Claude Code** and **Cursor**:
+
+| Voice | When | Claude Code hook | Cursor hook |
+|-------|------|------------------|-------------|
+| Rammus *"OK"* | you send the agent a message, or it hands work to another agent | `UserPromptSubmit`, `PreToolUse` (`Agent\|Task\|SendMessage`) | `beforeSubmitPrompt`, `subagentStart` |
+| Yasuo *"Sorye ge ton"* | a pull request is opened | `PostToolUse` (`gh pr create` printed a `/pull/N` URL, or an MCP `create_pull_request` tool) | `afterShellExecution` (same check) |
+| Singed death | something fails | `PostToolUseFailure` / `StopFailure` | `stop` with `status: "error"` |
+
+Singed plays at most once every 3 s so a burst of failing tools gives one death. Re-run the installer without
+`--lol` (or with `--no-lol`) to remove it.
+
 Works in **Cursor**, **VS Code**, and **Claude Code** — installable via **CLI** or as a **VS Code extension**.
 
 ---
@@ -46,6 +57,8 @@ curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/
 curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh | bash -s -- --theme orc
 # without the gnome:
 curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh | bash -s -- --no-gnome
+# with the League pack (Rammus / Yasuo / Singed):
+curl -fsSL https://raw.githubusercontent.com/JohnHolz/cursor-startup-sound/main/install.sh | bash -s -- --lol
 ```
 
 ### Windows (PowerShell)

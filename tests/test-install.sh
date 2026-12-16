@@ -228,6 +228,67 @@ check "VS Code: no gnome hooks"            test "$(jqv '[.hooks[][] | .command] 
 check "Claude: no gnome hooks"             test "$(jqc '[.hooks[][] | .hooks[].command] | map(select(endswith("gnome.sh"))) | length')" = "0"
 bash "$REPO/install.sh" --uninstall </dev/null >/dev/null 2>&1
 
+echo "== --lol: League pack (Rammus / Yasuo / Singed)"
+check "default install has no League hooks" bash -c "! grep -q lol.sh '$CLAUDE_SETTINGS' '$CURSOR_HOOKS' 2>/dev/null"
+bash "$REPO/install.sh" --theme human --lol </dev/null >"$T/install5.log" 2>&1 || fail "install.sh --lol exit 0" "$(tail -5 "$T/install5.log")"
+bash "$REPO/install.sh" --theme human --lol </dev/null >/dev/null 2>&1
+LOL_SH="$CONFIG_DIR/claude-hooks/lol.sh"
+check "lol.sh exists and is executable"    test -x "$LOL_SH"
+for clip in rammus_ok yasuo_sorye_ge_ton singed_death; do
+    check "sound $clip.wav downloaded"     test -s "$HOME/.local/share/wc3-sounds/lol/$clip.wav"
+done
+for evt in UserPromptSubmit PreToolUse PostToolUse PostToolUseFailure StopFailure; do
+    check "Claude: $evt -> exactly one lol hook" test "$(jqc "[.hooks.$evt[].hooks[].command] | map(select(endswith(\"lol.sh\"))) | length")" = "1"
+done
+check "Claude: PreToolUse matcher targets agent tools" test "$(jqc '.hooks.PreToolUse[] | select(.hooks[0].command | endswith("lol.sh")) | .matcher')" = "Agent|Task|SendMessage"
+check "Claude: gnome PostToolUse kept next to lol" test "$(jqc '[.hooks.PostToolUse[].hooks[].command] | map(select(endswith("gnome.sh"))) | length')" = "1"
+for evt in beforeSubmitPrompt subagentStart afterShellExecution stop; do
+    check "Cursor: $evt -> exactly one lol hook" test "$(jqh "[.hooks.$evt[].command] | map(select(endswith(\"lol.sh\"))) | length")" = "1"
+done
+
+# run_lol <json>: run the hook, wait for the async player. Sets $OUT and $PLAYED.
+run_lol() {
+    rm -f "$CONFIG_DIR/lol.stamp" "$CONFIG_DIR/wc3.pid" "$WC3_TEST_LOG"
+    OUT="$(printf '%s' "$1" | bash "$LOL_SH")"
+    local i=0
+    while [ $i -lt 10 ] && [ ! -s "$WC3_TEST_LOG" ]; do sleep 0.1; i=$((i + 1)); done
+    PLAYED="$(cat "$WC3_TEST_LOG" 2>/dev/null || true)"
+}
+lol_plays()  { run_lol "$3"; if [[ "$PLAYED" == *"/lol/$2.wav" ]]; then ok "$1"; else fail "$1" "played: '$PLAYED'"; fi; }
+lol_silent() { run_lol "$2"; if [ -z "$PLAYED" ]; then ok "$1"; else fail "$1" "played: '$PLAYED'"; fi; }
+PR_RESP='"tool_response":{"stdout":"https://github.com/acme/app/pull/42\n"}'
+lol_plays  "Claude: UserPromptSubmit -> Rammus"     rammus_ok '{"hook_event_name":"UserPromptSubmit","prompt":"oi teste"}'
+check      "Claude: UserPromptSubmit stdout is {}" test "$OUT" = "{}"
+lol_plays  "Cursor: beforeSubmitPrompt -> Rammus"  rammus_ok '{"hook_event_name":"beforeSubmitPrompt","prompt":"oi teste"}'
+check      "Cursor: beforeSubmitPrompt answers continue:true" bash -c "printf '%s' '$OUT' | grep -q '\"continue\": *true'"
+check      "Cursor: WC3 send hook kept next to lol" test "$(jqh '[.hooks.beforeSubmitPrompt[].command] | map(select(endswith("play-send-sound.sh"))) | length')" = "1"
+lol_plays  "Claude: Agent tool -> Rammus"          rammus_ok '{"hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"prompt":"x"}}'
+lol_plays  "Claude: SendMessage -> Rammus"         rammus_ok '{"hook_event_name":"PreToolUse","tool_name":"SendMessage","tool_input":{}}'
+lol_silent "Claude: other PreToolUse -> quiet"               '{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}'
+check      "stdout is JSON ({})"                   test "$OUT" = "{}"
+lol_plays  "Cursor: subagentStart -> Rammus"       rammus_ok '{"hook_event_name":"subagentStart"}'
+lol_plays  "Claude: gh pr create with PR URL -> Yasuo" yasuo_sorye_ge_ton "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr create --fill\"},$PR_RESP}"
+lol_silent "Claude: gh pr view (no create) -> quiet"         "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr view 42\"},$PR_RESP}"
+lol_silent "Claude: gh pr create without URL -> quiet"       '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"gh pr create"},"tool_response":{"stdout":"aborted"}}'
+lol_plays  "Claude: MCP create_pull_request -> Yasuo" yasuo_sorye_ge_ton '{"hook_event_name":"PostToolUse","tool_name":"mcp__github__create_pull_request","tool_input":{}}'
+lol_plays  "Cursor: afterShellExecution gh pr create -> Yasuo" yasuo_sorye_ge_ton '{"hook_event_name":"afterShellExecution","command":"gh pr create -t x -b y","output":"https://github.com/acme/app/pull/7"}'
+lol_plays  "Claude: PostToolUseFailure -> Singed"  singed_death '{"hook_event_name":"PostToolUseFailure","tool_name":"Bash","error":"exit 1"}'
+lol_plays  "Claude: StopFailure -> Singed"         singed_death '{"hook_event_name":"StopFailure","error":"rate_limit"}'
+lol_plays  "Cursor: stop with status error -> Singed" singed_death '{"hook_event_name":"stop","status":"error"}'
+lol_silent "Cursor: stop completed -> quiet"                 '{"hook_event_name":"stop","status":"completed"}'
+lol_silent "empty input -> quiet"                            ''
+rm -f "$WC3_TEST_LOG"; date +%s > "$CONFIG_DIR/lol.stamp"
+printf '%s' '{"hook_event_name":"PostToolUseFailure"}' | bash "$LOL_SH" >/dev/null; sleep 0.3
+check "Singed cooldown: no second death within 3 s" test ! -s "$WC3_TEST_LOG"
+
+bash "$REPO/install.sh" --theme human </dev/null >/dev/null 2>&1
+check "re-install without --lol removes Claude lol hooks" test "$(jqc '[.hooks[][] | .hooks[].command] | map(select(endswith("lol.sh"))) | length')" = "0"
+check "re-install without --lol removes Cursor lol hooks" test "$(jqh '[.hooks[][] | .command] | map(select(endswith("lol.sh"))) | length')" = "0"
+check "re-install without --lol removes lol.sh and sounds" bash -c "test ! -e '$LOL_SH' && test ! -d '$HOME/.local/share/wc3-sounds/lol'"
+bash "$REPO/install.sh" --theme human --lol </dev/null >/dev/null 2>&1
+bash "$REPO/install.sh" --uninstall </dev/null >/dev/null 2>&1
+check "uninstall removes every lol hook"   bash -c "! grep -q lol.sh '$CLAUDE_SETTINGS' '$CURSOR_HOOKS' 2>/dev/null"
+
 echo "== Cursor hooks.json absent before install -> created -> gone after uninstall"
 rm -f "$CURSOR_HOOKS"
 bash "$REPO/install.sh" --theme human </dev/null >/dev/null 2>&1 || fail "install exit 0"

@@ -8,6 +8,7 @@ Game voices in your editor: when it **opens** and **closes**, when you **send a 
 | `--wc3` | Warcraft III: Peon (`--theme orc`) or Peasant (`--theme human`) | open, close, send, AI finished or waiting for you |
 | `--gnome` | Barony gnome, one of 8 random squeaks | each AI message mid-work, memory / plan / instruction edits, context compaction |
 | `--lol` | League of Legends: Rammus *"OK"*, Yasuo *"Sorye ge ton"*, Singed's death | send and handing work to another agent, pull request opened, something failed |
+| `--cs` | Counter-Strike 1.6: *"Okay, let's go!"*, *"Affirmative"* / *"Roger that"*, *"Fire in the hole!"*, *"Counter-Terrorists win"* / *"Bomb has been defused"*, *"Terrorists win"* | open, close, send, handing work to another agent, AI finished, something failed |
 
 If two packs have a sound for the same moment, one of them is picked at random. **Want to add a pack?** It is a folder
 with the clips and a small text file, no code: see [RULES.md](RULES.md).
@@ -156,5 +157,5 @@ bash tests/test-install.sh --jq   # same, with python3 hidden so the jq merge pa
 
 ## License
 
-Code: MIT. Sound clips are Warcraft III assets © Blizzard Entertainment, Barony assets © Turning Wheel LLC and League of
-Legends assets © Riot Games, included for personal use.
+Code: MIT. Sound clips are Warcraft III assets © Blizzard Entertainment, Barony assets © Turning Wheel LLC, League of
+Legends assets © Riot Games and Counter-Strike 1.6 assets © Valve Corporation, included for personal use.

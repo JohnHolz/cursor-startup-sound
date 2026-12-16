@@ -1,0 +1,7 @@
+# --cs: Counter-Strike 1.6 radio commands.
+title          Counter-Strike
+startup        letsgo.wav
+send           ct_affirm.wav roger.wav
+subagent       ct_fireinhole.wav
+done,shutdown  ctwin.wav bombdef.wav
+error          terwin.wav

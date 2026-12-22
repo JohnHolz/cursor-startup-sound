@@ -1,0 +1,9 @@
+# --zelda: The Legend of Zelda, Ocarina of Time. Navi, Link, the secret jingle and the item fanfare.
+title          The Legend of Zelda
+startup        mainmenu_select.wav navi_hello.wav
+send           get_rupee.wav link_attack.wav
+done,shutdown  secret.wav
+waiting        navi_hey.wav navi_listen.wav
+subagent       navi_look.wav
+pr             fanfare_item.wav
+error          link_hurt.wav link_scream.wav

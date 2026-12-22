@@ -2,3 +2,5 @@ wc3
 lol
 gnome
 cs
+zelda
+mario

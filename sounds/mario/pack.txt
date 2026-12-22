@@ -1,0 +1,10 @@
+# --mario: Super Mario. Mario's voice from Super Mario 64, effects from Super Mario Bros. (NES).
+title     Super Mario
+startup   its_me_mario.wav
+send      here_we_go.wav lets_go.wav okey_dokey.wav
+done      coin.wav yahoo.wav
+waiting   pause.wav
+subagent  powerup.wav
+pr        1up.wav
+error     mamma_mia.wav mariodie.wav
+shutdown  game_over.wav

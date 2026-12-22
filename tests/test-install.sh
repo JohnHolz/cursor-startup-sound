@@ -272,14 +272,14 @@ same  "and changes nothing"                "$(cat "$CLAUDE_SETTINGS" "$CURSOR_HO
 install --No-Such; same "a malformed option fails" "$?" "1"
 
 echo "== a new pack is only a folder (RULES.md)"
-mkdir "$T/repo"; cp -R "$REPO/install.sh" "$REPO/sounds" "$REPO/tests" "$REPO/README.md" "$T/repo/"; echo '| `--zelda` | x | x |' >> "$T/repo/README.md"; echo zelda >> "$T/repo/sounds/packs.txt"; mkdir -p "$T/repo/sounds/zelda/deep"
-cp "$REPO/sounds/gnome/gnome4.wav" "$T/repo/sounds/zelda/secret.wav"; cp "$REPO/sounds/gnome/gnome5.wav" "$T/repo/sounds/zelda/deep/hey.wav"
-printf 'title Zelda\r\n\r\n# CRLF and no newline at the end\r\ndone,compact secret.wav\r\nerror deep/hey.wav secret.wav' > "$T/repo/sounds/zelda/pack.txt"
+mkdir "$T/repo"; cp -R "$REPO/install.sh" "$REPO/sounds" "$REPO/tests" "$REPO/README.md" "$T/repo/"; echo '| `--fakepack` | x | x |' >> "$T/repo/README.md"; echo fakepack >> "$T/repo/sounds/packs.txt"; mkdir -p "$T/repo/sounds/fakepack/deep"
+cp "$REPO/sounds/gnome/gnome4.wav" "$T/repo/sounds/fakepack/secret.wav"; cp "$REPO/sounds/gnome/gnome5.wav" "$T/repo/sounds/fakepack/deep/hey.wav"
+printf 'title Fake pack\r\n\r\n# CRLF and no newline at the end\r\ndone,compact secret.wav\r\nerror deep/hey.wav secret.wav' > "$T/repo/sounds/fakepack/pack.txt"
 check "lint accepts it"                    bash "$T/repo/tests/lint-packs.sh" "$T/repo"
-WC3_REPO_URL="file://$T/repo" must_install --zelda
-same  "--zelda installs it"                "$(packs)" "zelda "
-plays "and its sounds play"                zelda/secret.wav "$STOP"
-plays "two clips for a moment: one of them" 'zelda/(secret|deep/hey)\.wav' '{"hook_event_name":"PostToolUseFailure","tool_name":"Bash"}'
+WC3_REPO_URL="file://$T/repo" must_install --fakepack
+same  "--fakepack installs it"             "$(packs)" "fakepack "
+plays "and its sounds play"                fakepack/secret.wav "$STOP"
+plays "two clips for a moment: one of them" 'fakepack/(secret|deep/hey)\.wav' '{"hook_event_name":"PostToolUseFailure","tool_name":"Bash"}'
 
 echo "== lint-packs.sh catches what RULES.md forbids"
 lint_says() { # lint_says <desc> <expected text>, then undo the damage
@@ -295,7 +295,7 @@ printf 'ID3 not a wav, just some bytes to fill a header...' > "$L/rammus_ok.wav"
 head -c 200000 /dev/zero >> "$L/rammus_ok.wav";           lint_says "clip too long"            "lol/rammus_ok.wav: longer than 3 s"
 echo "done ../gnome/gnome1.wav" >> "$L/pack.txt";         lint_says "path outside the pack"    "bad file name"
 sed -i.bak '/^| `--lol` |/d' "$T/repo/README.md";         lint_says "pack missing from the README table" "README.md: --lol is not in the table"
-echo zelda >> "$T/repo/sounds/packs.txt";                 lint_says "packs.txt names a pack that is not there" "there is no sounds/zelda"
+echo fakepack >> "$T/repo/sounds/packs.txt";                 lint_says "packs.txt names a pack that is not there" "there is no sounds/fakepack"
 sed -i.bak '/^lol$/d' "$T/repo/sounds/packs.txt"; rm "$T/repo/sounds/packs.txt.bak"; lint_says "packs.txt misses a pack" "sounds/packs.txt: lol is missing"
 rm "$L/pack.txt";                                         lint_says "no pack.txt"              "sounds/lol: no pack.txt"
 mv "$L" "$T/repo/sounds/League-2";                        lint_says "folder name is not a flag" "sounds/League-2: the folder name is the flag"

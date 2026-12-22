@@ -1,0 +1,5 @@
+# --harrypotter: Harry Potter. Expecto Patronum, Expelliarmus, Wingardium Leviosa.
+title          Harry Potter
+send           expecto_patronum.wav
+pr             expelliarmus.wav
+error          wingardium_leviosa.wav
